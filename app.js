@@ -1,47 +1,82 @@
-
 "use strict";
 
 // ============================================
-// CUSTOMS DESCRIPTION GENERATOR
-// COMPLETE UPDATED VERSION
+// CUSTOMS CLEARANCE AUTO DESCRIPTION GENERATOR
 // ============================================
 
 const $ = id => document.getElementById(id);
 
+const DB_KEY = "customs_manufacturer_database";
+const PDF_VERSION = "3.11.174";
+const PACKING_TEXT = "All the materials are packed in a carton box with bubbled wrap cover";
 const REFERENCE_FILE = "./reference.xlsx";
-
-const PACKING_TEXT =
-  "All the materials are packed in a carton box with bubbled wrap cover";
-
-const DEFAULT_MANUFACTURE_DETAILS =
-  "DMart - Hyderguda, Sudheer Tapani Towers, Hyderguda-Basheerbagh Rd, Old MLA Quarters, King Koti, Himayatnagar, Hyderguda, Hyderabad, Telangana 500029";
-
-const SELF_MADE_DETAILS =
-  "Self-made by the shipper @ his / her residence in INDIA .";
-
-const PDF_WORKER =
-  "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+const DEFAULT_MANUFACTURE_DETAILS = "DMart - Hyderguda, Sudheer Tapani Towers, Hyderguda-Basheerbagh Rd, Old MLA Quarters, King Koti, Himayatnagar, Hyderguda, Hyderabad, Telangana 500029";
 
 let referenceRecords = [];
+let invoiceItems = [];
+let manufacturers = [];
 let customsRows = [];
-let referenceLoadPromise = null;
+
+const PDF_WORKER =
+  "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/" +
+  PDF_VERSION + "/pdf.worker.min.js";
 
 // ============================================
 // INITIALIZATION
 // ============================================
 
 function initialize() {
-  $("extractBtn").addEventListener("click", processInvoice);
-  $("downloadExcelBtn").addEventListener("click", downloadExcel);
+  const required = [
+    "invoiceFile",
+    "extractBtn",
+    "fileStatus",
+    "invoiceTable"
+  ];
 
-  $("invoiceFile").addEventListener("change", () => {
-    const file = $("invoiceFile").files[0];
-    setStatus(file ? "Selected: " + file.name : "Please select a PDF.");
+  const missing = required.filter(id => !$(id));
+
+  if (missing.length) {
+    console.error("Missing HTML elements:", missing);
+    setStatus("Missing HTML elements: " + missing.join(", "));
+    return;
+  }
+
+  $("extractBtn").addEventListener("click", extractInvoice);
+
+  $("invoiceFile").addEventListener("change", function () {
+    const file = this.files[0];
+    setStatus(file ? "Selected: " + file.name : "Please select an invoice PDF.");
   });
 
-  $("downloadExcelBtn").disabled = true;
+  if ($("addItemBtn")) {
+    $("addItemBtn").addEventListener("click", () => addInvoiceItem());
+  }
 
-  referenceLoadPromise = loadReferenceWorkbookFromGitHub();
+  if ($("saveMfgBtn")) {
+    $("saveMfgBtn").addEventListener("click", saveManufacturer);
+  }
+
+  if ($("generateBtn")) {
+    $("generateBtn").addEventListener("click", generateDescriptions);
+  }
+
+  if ($("downloadExcelBtn")) {
+    $("downloadExcelBtn").addEventListener("click", downloadExcel);
+  }
+
+  if ($("exportDbBtn")) {
+    $("exportDbBtn").addEventListener("click", exportDatabase);
+  }
+
+  if ($("importDbFile")) {
+    $("importDbFile").addEventListener("change", importDatabase);
+  }
+
+  loadManufacturers();
+  addReferenceWorkbookImporter();
+  loadSavedReferenceRecords().then(loadReferenceWorkbookAutomatically);
+
+  console.log("Customs Clearance application initialized.");
 }
 
 function setStatus(message) {
@@ -49,13 +84,17 @@ function setStatus(message) {
   if (status) status.textContent = message;
 }
 
-document.addEventListener("DOMContentLoaded", initialize);
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initialize);
+} else {
+  initialize();
+}
 
 // ============================================
-// PROCESS INVOICE
+// PDF EXTRACTION
 // ============================================
 
-async function processInvoice() {
+async function extractInvoice() {
   const file = $("invoiceFile").files[0];
 
   if (!file) {
@@ -69,401 +108,248 @@ async function processInvoice() {
   }
 
   if (!window.pdfjsLib) {
-    setStatus("PDF reader failed to load. Check your internet connection.");
+    setStatus("PDF.js is not loaded. Check your internet connection.");
     return;
   }
 
   const button = $("extractBtn");
   button.disabled = true;
-  button.textContent = "Processing...";
+  button.textContent = "Reading PDF...";
 
   try {
-    if (referenceLoadPromise) await referenceLoadPromise;
+    pdfjsLib.GlobalWorkerOptions.workerSrc = PDF_WORKER;
 
-    await extractInvoice(file);
-  } catch (error) {
-    console.error(error);
-    setStatus("Error: " + error.message);
-  } finally {
-    button.disabled = false;
-    button.textContent = "Generate Customs Description";
-  }
-}
+    setStatus("Opening invoice...");
 
-// ============================================
-// PDF EXTRACTION
-// ============================================
+    const buffer = await file.arrayBuffer();
 
-async function extractInvoice(file) {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = PDF_WORKER;
+    const pdf = await pdfjsLib.getDocument({
+      data: new Uint8Array(buffer)
+    }).promise;
 
-  setStatus("Reading invoice PDF...");
+    let allItems = [];
 
-  const buffer = await file.arrayBuffer();
+    for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
+      setStatus("Reading page " + pageNo + " of " + pdf.numPages + "...");
 
-  const pdf = await pdfjsLib.getDocument({
-    data: new Uint8Array(buffer)
-  }).promise;
+      const page = await pdf.getPage(pageNo);
+      const content = await page.getTextContent();
 
-  const allItems = [];
-
-  for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
-    setStatus("Reading page " + pageNo + " of " + pdf.numPages);
-
-    const page = await pdf.getPage(pageNo);
-    const content = await page.getTextContent();
-
-    content.items.forEach(item => {
-      if (item.str && item.str.trim()) {
-        allItems.push({
-          text: item.str.trim(),
-          x: item.transform[4],
-          y: item.transform[5],
-          width: item.width || 0,
-          height: item.height || 0,
-          page: pageNo
-        });
-      }
-    });
-  }
-
-  if (!allItems.length) {
-    throw new Error("No selectable text found. Scanned PDFs need OCR.");
-  }
-
-  // First attempt: extract product and manufacturer columns.
-  let results = extractRowsWithManufacturerColumn(allItems);
-
-  // Fallback: extract product descriptions from invoice text.
-  if (!results.length) {
-    results = extractRowsByText(reconstructLines(allItems));
-  }
-
-  if (!results.length) {
-    results = extractRowsByPosition(allItems);
-  }
-
-  results = removeDuplicateItems(results);
-
-  if (!results.length) {
-    throw new Error("Could not identify invoice product descriptions.");
-  }
-
-  generateDescriptions(results);
-
-  const count = results.filter(item =>
-    item.manufacturerDetails
-  ).length;
-
-  setStatus(
-    "Completed. " + results.length +
-    " unique products processed. " +
-    count + " manufacturer details extracted from invoice."
-  );
-}
-
-// ============================================
-// NORMALIZE TEXT
-// ============================================
-
-function normalizeHeading(value) {
-  return String(value || "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, "");
-}
-
-function normalizeProductText(value) {
-  return String(value || "")
-    .toLowerCase()
-    .replace(/&/g, " and ")
-    .replace(/[^a-z0-9]+/g, " ")
-    .replace(/\b(the|and|of|for|with|in|to|a|an)\b/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-// ============================================
-// RECONSTRUCT PDF LINES
-// ============================================
-
-function groupPdfLines(items) {
-  const groups = [];
-
-  items.forEach(item => {
-    let group = groups.find(g =>
-      Math.abs(g.y - item.y) <= 3
-    );
-
-    if (!group) {
-      group = { y: item.y, items: [] };
-      groups.push(group);
+      content.items.forEach(item => {
+        if (item.str && item.str.trim()) {
+          allItems.push({
+            text: item.str.trim(),
+            x: item.transform[4],
+            y: item.transform[5],
+            page: pageNo
+          });
+        }
+      });
     }
 
-    group.items.push(item);
-  });
+    if (!allItems.length) {
+      throw new Error(
+        "No selectable text found. This PDF may be scanned and require OCR."
+      );
+    }
 
-  return groups
-    .sort((a, b) => b.y - a.y)
-    .map(group => ({
-      y: group.y,
-      items: group.items.sort((a, b) => a.x - b.x),
-      text: group.items
-        .sort((a, b) => a.x - b.x)
-        .map(item => item.text)
-        .join(" ")
-        .replace(/\s+/g, " ")
-        .trim()
-    }));
+    console.log("PDF text extracted:", allItems);
+
+    const lines = reconstructLines(allItems);
+
+    console.log("PDF reconstructed lines:", lines);
+
+    // Prefer the actual invoice table columns.
+    let results = extractRowsByInvoiceColumns(allItems);
+
+    // Fallback extraction methods.
+    if (!results.length) results = extractRowsByText(lines);
+    if (!results.length) results = extractRowsByPosition(allItems);
+
+    results = removeDuplicateItems(results);
+
+    if (!results.length) {
+      console.error("Full PDF text:", lines);
+
+      throw new Error(
+        "PDF opened, but invoice item rows were not recognized."
+      );
+    }
+
+    invoiceItems = results;
+    customsRows = [];
+
+    renderInvoiceItems();
+
+    if ($("customsTableBody")) {
+      $("customsTableBody").innerHTML =
+        '<tr><td colspan="6">Generate descriptions to continue.</td></tr>';
+    }
+
+    if ($("downloadExcelBtn")) {
+      $("downloadExcelBtn").disabled = true;
+    }
+
+    setStatus(
+      "Success! " + results.length + " invoice item(s) extracted."
+    );
+
+    console.log("Final invoice items:", results);
+
+  } catch (error) {
+    console.error("PDF extraction error:", error);
+    setStatus("Extraction failed: " + error.message);
+
+  } finally {
+    button.disabled = false;
+    button.textContent = "Extract Invoice Details";
+  }
 }
+
+// ============================================
+// RECONSTRUCT PDF TEXT INTO LINES
+// ============================================
 
 function reconstructLines(items) {
   const pages = [...new Set(items.map(item => item.page))];
   const output = [];
 
   pages.forEach(pageNo => {
-    groupPdfLines(
-      items.filter(item => item.page === pageNo)
-    ).forEach(group => {
-      if (group.text) output.push(group.text);
+    const pageItems = items
+      .filter(item => item.page === pageNo)
+      .sort((a, b) => {
+        if (Math.abs(a.y - b.y) > 3) {
+          return b.y - a.y;
+        }
+        return a.x - b.x;
+      });
+
+    const groups = [];
+
+    pageItems.forEach(item => {
+      let group = groups.find(g => Math.abs(g.y - item.y) <= 3);
+
+      if (!group) {
+        group = { y: item.y, items: [] };
+        groups.push(group);
+      }
+
+      group.items.push(item);
+    });
+
+    groups.sort((a, b) => b.y - a.y);
+
+    groups.forEach(group => {
+      const line = group.items
+        .sort((a, b) => a.x - b.x)
+        .map(item => item.text)
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      if (line) output.push(line);
     });
   });
 
   return output;
 }
 
-function combinePdfColumn(items) {
-  return groupPdfLines(items)
-    .map(group => group.text)
-    .join(" ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 // ============================================
-// MANUFACTURER HEADER DETECTION
+// TABLE COLUMN EXTRACTION
+// DESCRIPTION + MANUFACTURER ADDRESS
 // ============================================
 
-function isManufacturerHeader(text) {
-  const value = normalizeHeading(text);
-
-  return (
-    value.includes("manufacturernameandaddress") ||
-    value.includes("manufacturernameaddress") ||
-    value.includes("manufacturerdetailsandaddress") ||
-    value.includes("manufacturerdetails") ||
-    value.includes("manufactureraddress") ||
-    value === "manufacturer"
-  );
-}
-
-function isDescriptionHeader(text) {
-  const value = normalizeHeading(text);
-
-  return (
-    value.includes("descriptionofgoods") ||
-    value.includes("descriptionofitems") ||
-    value === "description" ||
-    value === "itemdescription"
-  );
-}
-
-function isCountryHeader(text) {
-  const value = normalizeHeading(text);
-
-  return (
-    value === "country" ||
-    value.includes("countryoforigin") ||
-    value.includes("origin")
-  );
-}
-
-function isOtherColumnHeader(text) {
-  const value = normalizeHeading(text);
-
-  return (
-    value.includes("quantity") ||
-    value.includes("hsn") ||
-    value.includes("hs code") ||
-    value.includes("unitprice") ||
-    value.includes("amount") ||
-    value.includes("rate") ||
-    value.includes("value")
-  );
-}
-
-// ============================================
-// EXTRACT PRODUCT + MANUFACTURER COLUMNS
-// SUPPORTS MANUFACTURER NAME AND ADDRESS
-// ============================================
-
-function extractRowsWithManufacturerColumn(items) {
+function extractRowsByInvoiceColumns(items) {
   const results = [];
   const pages = [...new Set(items.map(item => item.page))];
+  const hsPattern = /^\d{8,10}$/;
 
   pages.forEach(pageNo => {
     const pageItems = items.filter(item => item.page === pageNo);
-    const lines = groupPdfLines(pageItems);
+    const pageText = pageItems.map(item => item.text.toUpperCase()).join(" ");
 
-    // Find the header even when PDF splits it into
-    // separate text elements such as:
-    // MANUFACTURER NAME / AND ADDRESS.
-    const manufacturerLine = lines.find(line =>
-      isManufacturerHeader(line.text)
-    );
+    if (!pageText.includes("MANUFACTURER")) return;
 
-    if (!manufacturerLine) return;
-
-    const headerY = manufacturerLine.y;
-
-    // Find the text elements belonging to the manufacturer heading.
-    const manufacturerHeaderItems = manufacturerLine.items;
-
-    const manufacturerStart = Math.min(
-      ...manufacturerHeaderItems.map(item => item.x)
-    );
-
-    const manufacturerEnd = Math.max(
-      ...manufacturerHeaderItems.map(item =>
-        item.x + Math.max(item.width, item.text.length * 4)
+    const hsAnchors = pageItems
+      .filter(item =>
+        item.x > 400 &&
+        item.x < 460 &&
+        item.y < 450 &&
+        item.y > 150 &&
+        hsPattern.test(String(item.text || "").replace(/\D/g, ""))
       )
-    );
+      .map(item => ({
+        ...item,
+        hs: String(item.text).replace(/\D/g, "")
+      }))
+      .filter(item => item.hs.length >= 8)
+      .sort((a, b) => b.y - a.y);
 
-    const manufacturerCenter =
-      (manufacturerStart + manufacturerEnd) / 2;
+    if (!hsAnchors.length) return;
 
-    // Find other column headings on the same header row.
-    const nearbyHeaders = lines
-      .filter(line =>
-        Math.abs(line.y - headerY) <= 5 &&
-        line !== manufacturerLine
-      )
-      .map(line => {
-        const left = Math.min(...line.items.map(item => item.x));
-        const right = Math.max(...line.items.map(item =>
-          item.x + Math.max(item.width, item.text.length * 4)
-        ));
+    // Invoice column boundaries.
+    const descriptionLeft = 95;
+    const descriptionRight = 220;
+    const manufacturerLeft = 220;
+    const manufacturerRight = 330;
 
-        return {
-          text: line.text,
-          left,
-          right,
-          center: (left + right) / 2
-        };
-      });
-
-    const leftHeaders = nearbyHeaders
-      .filter(h => h.center < manufacturerCenter)
-      .sort((a, b) => b.center - a.center);
-
-    const rightHeaders = nearbyHeaders
-      .filter(h => h.center > manufacturerCenter)
-      .sort((a, b) => a.center - b.center);
-
-    // Use the nearest neighbouring column headings
-    // to determine the manufacturer column boundaries.
-    let manufacturerLeft = leftHeaders.length
-      ? (leftHeaders[0].center + manufacturerCenter) / 2
-      : manufacturerStart - 30;
-
-    let manufacturerRight = rightHeaders.length
-      ? (rightHeaders[0].center + manufacturerCenter) / 2
-      : Math.max(...pageItems.map(item =>
-          item.x + Math.max(item.width, item.text.length * 4)
-        )) + 20;
-
-    // Correct the boundaries if the heading is unusually wide.
-    manufacturerLeft = Math.min(manufacturerLeft, manufacturerStart);
-    manufacturerRight = Math.max(manufacturerRight, manufacturerEnd);
-
-    // Find the description column.
-    const descriptionLine = lines.find(line =>
-      Math.abs(line.y - headerY) <= 5 &&
-      isDescriptionHeader(line.text)
-    );
-
-    let descriptionLeft = 0;
-    let descriptionRight = manufacturerLeft;
-
-    if (descriptionLine) {
-      descriptionLeft = Math.min(
-        ...descriptionLine.items.map(item => item.x)
-      );
-    }
-
-    // Find product row anchors.
-    let anchors = pageItems.filter(item =>
-      item.y < headerY - 8 &&
-      item.x < Math.max(60, descriptionLeft + 35) &&
-      /^\d{1,3}$/.test(item.text.trim())
-    );
-
-    // If serial numbers are not available, use HSN numbers.
-    if (!anchors.length) {
-      anchors = pageItems.filter(item =>
-        item.y < headerY - 8 &&
-        /^\d{8,10}$/.test(item.text.replace(/\D/g, ""))
-      );
-    }
-
-    anchors.sort((a, b) => b.y - a.y);
-
-    const uniqueAnchors = [];
-
-    anchors.forEach(anchor => {
-      if (!uniqueAnchors.some(existing =>
-        Math.abs(existing.y - anchor.y) < 4
-      )) {
-        uniqueAnchors.push(anchor);
-      }
-    });
-
-    uniqueAnchors.forEach((anchor, index) => {
-      const nextAnchor = uniqueAnchors[index + 1];
-
-      const upperBoundary = anchor.y + 4;
-
-      const lowerBoundary = nextAnchor
-        ? (anchor.y + nextAnchor.y) / 2
-        : anchor.y - 45;
+    hsAnchors.forEach((anchor, index) => {
+      const nextAnchor = hsAnchors[index + 1];
+      const lowerBoundary = nextAnchor ? nextAnchor.y + 2 : anchor.y - 22;
 
       const rowItems = pageItems.filter(item =>
-        item.y <= upperBoundary &&
-        item.y >= lowerBoundary
+        item.y <= anchor.y + 3 &&
+        item.y > lowerBoundary
       );
 
-      const descriptionItems = rowItems.filter(item =>
-        item.x >= descriptionLeft &&
-        item.x < descriptionRight
-      );
+      const description = rowItems
+        .filter(item =>
+          item.x >= descriptionLeft &&
+          item.x < descriptionRight
+        )
+        .sort((a, b) => b.y - a.y || a.x - b.x)
+        .map(item => item.text)
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
 
-      const manufacturerItems = rowItems.filter(item =>
-        item.x >= manufacturerLeft &&
-        item.x <= manufacturerRight
-      );
-
-      let description = cleanDescription(
-        combinePdfColumn(descriptionItems)
-      );
-
-      let manufacturerDetails = cleanManufacturerText(
-        combinePdfColumn(manufacturerItems)
-      );
+      const manufacturerAddress = rowItems
+        .filter(item =>
+          item.x >= manufacturerLeft &&
+          item.x < manufacturerRight
+        )
+        .sort((a, b) => b.y - a.y || a.x - b.x)
+        .map(item => item.text)
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
 
       if (!description) return;
 
-      // Do not use headings, country names or totals as addresses.
-      if (
-        isManufacturerHeader(manufacturerDetails) ||
-        /^(country|india|total|subtotal|amount)$/i.test(
-          manufacturerDetails
-        )
-      ) {
-        manufacturerDetails = "";
-      }
+      const sameLine = rowItems.filter(item =>
+        Math.abs(item.y - anchor.y) <= 3
+      );
+
+      const unitItem = sameLine.find(item =>
+        /^(PCS|PC|NOS|KG|SET|BOX|UNIT|PAIR|PR|DOZ)$/i.test(item.text)
+      );
+
+      const countryItem = sameLine.find(item =>
+        /^(IN|IND|INDIA|US|USA|GB|UK)$/i.test(item.text)
+      );
+
+      const qtyItem = sameLine.find(item =>
+        item.x > 455 &&
+        /^\d+(?:\.\d+)?$/.test(item.text)
+      );
 
       results.push({
-        description,
-        manufacturerDetails
+        description: cleanDescription(description),
+        manufacturerAddress: cleanManufacturerAddress(manufacturerAddress),
+        qty: qtyItem ? qtyItem.text : "",
+        unit: unitItem ? unitItem.text.toUpperCase() : "PCS",
+        hs: anchor.hs,
+        country: countryItem ? countryItem.text.toUpperCase() : ""
       });
     });
   });
@@ -471,36 +357,15 @@ function extractRowsWithManufacturerColumn(items) {
   return results;
 }
 
-// ============================================
-// CLEAN MANUFACTURER DETAILS
-// ============================================
-
-function cleanManufacturerText(value) {
-  let result = String(value || "")
+function cleanManufacturerAddress(value) {
+  return String(value || "")
+    .replace(/MANUFACTURER\s+NAME\s+AND\s+ADDRESS/ig, "")
     .replace(/\s+/g, " ")
-    .replace(/^[\s,:;-]+|[\s,:;-]+$/g, "")
     .trim();
-
-  result = result.replace(
-    /^MANUFACTURER\s*NAME\s*(?:AND|&)?\s*ADDRESS\s*[:\-]?\s*/i,
-    ""
-  );
-
-  result = result.replace(
-    /^MANUFACTURER\s*DETAILS\s*[:\-]?\s*/i,
-    ""
-  );
-
-  result = result.replace(
-    /^AND\s+ADDRESS\s*/i,
-    ""
-  );
-
-  return result.trim();
 }
 
 // ============================================
-// EXTRACT PRODUCTS FROM TEXT
+// TEXT-BASED INVOICE EXTRACTION
 // ============================================
 
 function extractRowsByText(lines) {
@@ -536,11 +401,12 @@ function extractRowsByText(lines) {
     );
 
     if (countryMatch) {
-      const position = description.toUpperCase()
+      const countryPosition = description
+        .toUpperCase()
         .indexOf(countryMatch[0].toUpperCase());
 
-      if (position >= 0) {
-        description = description.substring(0, position);
+      if (countryPosition >= 0) {
+        description = description.substring(0, countryPosition);
       }
     }
 
@@ -548,22 +414,30 @@ function extractRowsByText(lines) {
 
     if (!description) continue;
 
+    const tail = line.substring(hsMatch.index + hsMatch[0].length);
+    const numbers = tail.match(/\d+(?:\.\d+)?/g) || [];
+
+    let qty = numbers.length ? numbers[0] : "";
+
     const nextLine = lines[i + 1] || "";
 
     if (
       nextLine &&
       !/\b\d{8,10}\b/.test(nextLine) &&
       !/^\s*\d+\s+\d+\s+/i.test(nextLine) &&
-      !/TOTAL|SUBTOTAL|INVOICE TOTAL/i.test(nextLine) &&
-      !isManufacturerHeader(nextLine) &&
-      nextLine.length < 150
+      !/TOTAL|SUBTOTAL|INVOICE TOTAL/i.test(nextLine)
     ) {
-      description += " " + nextLine;
+      if (nextLine.length < 150) {
+        description += " " + nextLine;
+      }
     }
 
     results.push({
       description: cleanDescription(description),
-      manufacturerDetails: ""
+      qty: qty,
+      unit: startMatch[1].toUpperCase(),
+      hs: hsMatch[0],
+      country: countryMatch ? countryMatch[1].toUpperCase() : ""
     });
   }
 
@@ -571,7 +445,7 @@ function extractRowsByText(lines) {
 }
 
 // ============================================
-// POSITION-BASED PRODUCT EXTRACTION
+// POSITION-BASED FALLBACK
 // ============================================
 
 function extractRowsByPosition(items) {
@@ -582,23 +456,35 @@ function extractRowsByPosition(items) {
   );
 
   hsItems.forEach(hsItem => {
+    const hs = hsItem.text.replace(/\D/g, "");
+
     const sameLine = items.filter(item =>
       item.page === hsItem.page &&
       Math.abs(item.y - hsItem.y) <= 3
     );
 
     const unitItem = sameLine.find(item =>
-      /^(PCS|PC|NOS|KG|SET|BOX|UNIT|PAIR|PR|DOZ)$/i.test(
-        item.text
-      )
+      /^(PCS|PC|NOS|KG|SET|BOX|UNIT|PAIR|PR|DOZ)$/i.test(item.text)
     );
 
     if (!unitItem) return;
 
+    const countryItem = sameLine.find(item =>
+      /^(IN|IND|INDIA|US|USA|GB|UK)$/i.test(item.text)
+    );
+
+    const qtyCandidates = sameLine
+      .filter(item =>
+        /^\d+(?:\.\d+)?$/.test(item.text.replace(/,/g, "")) &&
+        item.x > unitItem.x
+      )
+      .sort((a, b) => a.x - b.x);
+
     const descriptionParts = sameLine
       .filter(item =>
         item.x > unitItem.x &&
-        item.x < hsItem.x
+        item.x < hsItem.x &&
+        item !== countryItem
       )
       .sort((a, b) => a.x - b.x)
       .map(item => item.text);
@@ -607,12 +493,17 @@ function extractRowsByPosition(items) {
       descriptionParts.join(" ")
     );
 
-    if (description) {
-      results.push({
-        description,
-        manufacturerDetails: ""
-      });
-    }
+    if (!description) return;
+
+    results.push({
+      description: description,
+      qty: qtyCandidates.length
+        ? qtyCandidates[qtyCandidates.length - 1].text
+        : "",
+      unit: unitItem.text.toUpperCase(),
+      hs: hs,
+      country: countryItem ? countryItem.text.toUpperCase() : ""
+    });
   });
 
   return results;
@@ -626,52 +517,212 @@ function cleanDescription(value) {
   return String(value || "")
     .replace(/\s+/g, " ")
     .replace(/^DESCRIPTION\s+OF\s+GOODS\s*/i, "")
-    .replace(/^DESCRIPTION\s+OF\s+ITEMS\s*/i, "")
     .replace(/^ITEM\s+DESCRIPTION\s*/i, "")
     .trim();
 }
 
 // ============================================
-// REMOVE DUPLICATE PRODUCTS
+// REMOVE DUPLICATES
 // ============================================
+
+function normalizeProductText(value) {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/^\d+(?:\.\d+)?\s*%\s*/, " ")
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\b(the|and|of|for|with|in|to|a|an)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 function removeDuplicateItems(items) {
-  const seen = new Map();
+  const seen = new Set();
 
-  items.forEach(item => {
+  return items.filter(item => {
     const key = normalizeProductText(item.description);
-    if (!key) return;
 
-    if (!seen.has(key)) {
-      seen.set(key, item);
-    } else {
-      const existing = seen.get(key);
+    if (!key || seen.has(key)) return false;
 
-      if (
-        !existing.manufacturerDetails &&
-        item.manufacturerDetails
-      ) {
-        existing.manufacturerDetails =
-          item.manufacturerDetails;
-      }
-    }
+    seen.add(key);
+    return true;
+  });
+}
+// ============================================
+// MANUAL INVOICE ITEMS
+// ============================================
+
+function addInvoiceItem(item = {}) {
+  invoiceItems.push({
+    description: item.description || "",
+    manufacturerAddress: item.manufacturerAddress || "",
+    qty: item.qty || "",
+    unit: item.unit || "PCS",
+    hs: item.hs || "",
+    country: item.country || ""
   });
 
-  return Array.from(seen.values());
+  renderInvoiceItems();
+}
+
+function renderInvoiceItems() {
+  const body = $("invoiceTable");
+  if (!body) return;
+
+  body.innerHTML = "";
+
+  invoiceItems.forEach((item, index) => {
+    const row = document.createElement("tr");
+
+    ["description", "qty", "unit", "hs", "country"].forEach(field => {
+      const td = document.createElement("td");
+      const input = document.createElement("input");
+
+      input.value = item[field] || "";
+
+      input.addEventListener("input", function () {
+        invoiceItems[index][field] = input.value;
+      });
+
+      td.appendChild(input);
+      row.appendChild(td);
+    });
+
+    const td = document.createElement("td");
+    const button = document.createElement("button");
+
+    button.type = "button";
+    button.textContent = "Remove";
+    button.className = "delete-btn";
+
+    button.addEventListener("click", function () {
+      invoiceItems.splice(index, 1);
+      renderInvoiceItems();
+    });
+
+    td.appendChild(button);
+    row.appendChild(td);
+    body.appendChild(row);
+  });
+
+  if (!invoiceItems.length) {
+    body.innerHTML =
+      '<tr><td colspan="6">No invoice items extracted.</td></tr>';
+  }
 }
 
 // ============================================
-// HOMEMADE DETECTION
+// MANUFACTURER DATABASE
 // ============================================
 
-function isHomemadeProduct(description) {
-  return /\bhome[\s-]*made\b/i.test(
-    String(description || "")
-  );
+function loadManufacturers() {
+  try {
+    manufacturers = JSON.parse(
+      localStorage.getItem(DB_KEY) || "[]"
+    );
+
+    if (!Array.isArray(manufacturers)) {
+      manufacturers = [];
+    }
+  } catch (error) {
+    console.error("Manufacturer database error:", error);
+    manufacturers = [];
+  }
+
+  renderManufacturers();
+}
+
+function saveDatabase() {
+  try {
+    localStorage.setItem(DB_KEY, JSON.stringify(manufacturers));
+    renderManufacturers();
+  } catch (error) {
+    console.error(error);
+    alert("Could not save manufacturer database.");
+  }
+}
+
+function saveManufacturer() {
+  const keywords = $("mfgKeywords").value
+    .split(",")
+    .map(value => value.trim().toLowerCase())
+    .filter(Boolean);
+
+  const record = {
+    id: String(Date.now()),
+    keywords: keywords,
+    name: $("mfgName").value.trim(),
+    address: $("mfgAddress").value.trim(),
+    endUse: $("mfgEndUse").value.trim(),
+    composition: $("mfgComposition").value.trim(),
+    packing: $("mfgPacking").value.trim()
+  };
+
+  if (!keywords.length || !record.name || !record.address) {
+    alert("Enter keywords, manufacturer name and full address.");
+    return;
+  }
+
+  manufacturers.push(record);
+  saveDatabase();
+
+  [
+    "mfgKeywords",
+    "mfgName",
+    "mfgAddress",
+    "mfgEndUse",
+    "mfgComposition",
+    "mfgPacking"
+  ].forEach(id => {
+    $(id).value = "";
+  });
+
+  alert("Manufacturer details saved successfully.");
+}
+
+function renderManufacturers() {
+  const list = $("manufacturerList");
+  if (!list) return;
+
+  list.innerHTML = "";
+
+  manufacturers.forEach(m => {
+    const card = document.createElement("div");
+    card.className = "manufacturer-card";
+
+    const info = document.createElement("div");
+
+    const name = document.createElement("strong");
+    name.textContent = m.name || "";
+
+    const address = document.createElement("p");
+    address.textContent = m.address || "";
+
+    const keywords = document.createElement("p");
+    keywords.textContent =
+      "Keywords: " + (m.keywords || []).join(", ");
+
+    info.append(name, address, keywords);
+
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Delete";
+    button.className = "delete-btn";
+
+    button.addEventListener("click", function () {
+      manufacturers = manufacturers.filter(
+        item => item.id !== m.id
+      );
+      saveDatabase();
+    });
+
+    card.append(info, button);
+    list.appendChild(card);
+  });
 }
 
 // ============================================
-// REFERENCE MATCHING
+// PRODUCT MATCHING
 // ============================================
 
 function tokenSet(value) {
@@ -699,57 +750,243 @@ function similarityScore(a, b) {
 
 function findReferenceRecord(description) {
   const target = normalizeProductText(description);
+
   if (!target) return null;
 
-  let bestPhraseMatch = null;
-  let bestPhraseLength = 0;
+  let best = null;
+  let bestScore = 0;
+  let bestPrefixLength = 0;
 
-  // First find the longest complete reference product
-  // name inside the longer invoice description.
   referenceRecords.forEach(record => {
-    const source = normalizeProductText(record.description);
-    if (!source) return;
+    const candidates = [
+      record.description,
+      ...(record.keywords || [])
+    ].filter(Boolean);
 
-    const sourceWords = source.split(" ");
-    if (sourceWords.length < 2) return;
+    candidates.forEach(candidate => {
+      const source = normalizeProductText(candidate);
 
-    if ((" " + target + " ").includes(" " + source + " ")) {
-      if (sourceWords.length > bestPhraseLength) {
-        bestPhraseMatch = record;
-        bestPhraseLength = sourceWords.length;
+      if (!source) return;
+
+      let score = 0;
+      let prefixLength = 0;
+
+      if (source === target) {
+        score = 1;
+        prefixLength = source.length;
+
+      } else if (target.startsWith(source + " ")) {
+        // A reference product name at the beginning of the invoice
+        // description wins over additional customer-entered wording.
+        score = 1.05;
+        prefixLength = source.length;
+
+      } else if (source.includes(target) || target.includes(source)) {
+        score = Math.min(
+          0.96,
+          0.78 +
+          (Math.min(source.length, target.length) /
+          Math.max(source.length, target.length)) * 0.18
+        );
+
+      } else {
+        score = similarityScore(target, source);
       }
-    }
+
+      if (
+        score > bestScore ||
+        (score === bestScore && prefixLength > bestPrefixLength)
+      ) {
+        bestScore = score;
+        bestPrefixLength = prefixLength;
+        best = record;
+      }
+    });
   });
 
-  if (bestPhraseMatch) return bestPhraseMatch;
+  return bestScore >= 0.42 ? best : null;
+}
 
-  // Otherwise use similarity matching.
+function getCleanProductName(invoiceDescription, referenceMatch) {
+  // If a reference product matches, use its exact saved name.
+  if (referenceMatch && referenceMatch.description) {
+    return String(referenceMatch.description).trim();
+  }
+
+  // If there is no match, do not invent a product name.
+  return cleanDescription(invoiceDescription)
+    .replace(/^\d+(?:\.\d+)?\s*%\s*/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function findManufacturer(description) {
+  const referenceMatch = findReferenceRecord(description);
+
+  if (referenceMatch) return referenceMatch;
+
+  const product = normalizeProductText(description);
+
   let best = null;
   let bestScore = 0;
 
-  referenceRecords.forEach(record => {
-    const source = normalizeProductText(record.description);
-    if (!source) return;
+  manufacturers.forEach(record => {
+    (record.keywords || []).forEach(keyword => {
+      const key = normalizeProductText(keyword);
 
-    const score = source === target
-      ? 1
-      : similarityScore(target, source);
+      if (!key) return;
 
-    if (score > bestScore) {
-      bestScore = score;
-      best = record;
-    }
+      const score = product.includes(key)
+        ? 1
+        : similarityScore(product, key);
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = record;
+      }
+    });
   });
 
-  return bestScore >= 0.55 ? best : null;
+  return bestScore >= 0.42 ? best : null;
 }
 
 // ============================================
-// REFERENCE EXCEL HEADER DETECTION
+// REFERENCE EXCEL DATABASE
 // ============================================
 
+const REFERENCE_DB_NAME = "customs_reference_database";
+const REFERENCE_STORE_NAME = "products";
+
+function openReferenceDatabase() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) {
+      reject(new Error("This browser does not support local reference storage."));
+      return;
+    }
+
+    const request = indexedDB.open(REFERENCE_DB_NAME, 1);
+
+    request.onupgradeneeded = function () {
+      const db = request.result;
+
+      if (!db.objectStoreNames.contains(REFERENCE_STORE_NAME)) {
+        db.createObjectStore(REFERENCE_STORE_NAME, {
+          keyPath: "id"
+        });
+      }
+    };
+
+    request.onsuccess = () => resolve(request.result);
+
+    request.onerror = () => reject(
+      request.error || new Error("Could not open reference storage.")
+    );
+  });
+}
+
+async function saveReferenceRecords(records) {
+  const db = await openReferenceDatabase();
+
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(
+      REFERENCE_STORE_NAME,
+      "readwrite"
+    );
+
+    const store = transaction.objectStore(REFERENCE_STORE_NAME);
+
+    store.clear();
+
+    records.forEach((record, index) => {
+      store.put({
+        ...record,
+        id: String(index)
+      });
+    });
+
+    transaction.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+
+    transaction.onerror = () => {
+      db.close();
+
+      reject(
+        transaction.error ||
+        new Error("Could not save reference products.")
+      );
+    };
+  });
+}
+
+async function loadSavedReferenceRecords() {
+  try {
+    const db = await openReferenceDatabase();
+
+    const records = await new Promise((resolve, reject) => {
+      const request = db
+        .transaction(REFERENCE_STORE_NAME, "readonly")
+        .objectStore(REFERENCE_STORE_NAME)
+        .getAll();
+
+      request.onsuccess = () => resolve(request.result || []);
+      request.onerror = () => reject(request.error);
+    });
+
+    db.close();
+
+    if (records.length) {
+      referenceRecords = records;
+
+      const status = $("referenceWorkbookStatus");
+
+      if (status) {
+        status.textContent =
+          records.length + " saved reference products ready.";
+      }
+    }
+
+  } catch (error) {
+    console.warn("Could not load saved reference workbook:", error);
+  }
+}
+
+// ============================================
+// REFERENCE WORKBOOK DISPLAY
+// ============================================
+
+function addReferenceWorkbookImporter() {
+  const list = $("manufacturerList");
+
+  if (!list || $("referenceWorkbookStatus")) return;
+
+  const wrapper = document.createElement("div");
+  wrapper.className = "reference-import";
+
+  wrapper.style.cssText =
+    "margin:14px 0;padding:12px;border:1px solid #d7dce2;border-radius:8px;";
+
+  const heading = document.createElement("strong");
+  heading.textContent = "Main Reference Excel File";
+
+  const note = document.createElement("p");
+
+  note.textContent =
+    "The website loads reference.xlsx automatically from this GitHub Pages repository.";
+
+  const status = document.createElement("p");
+  status.id = "referenceWorkbookStatus";
+  status.textContent = "Loading reference workbook...";
+
+  wrapper.append(heading, note, status);
+  list.before(wrapper);
+}
+
 function findHeader(headers, alternatives) {
-  const normalized = headers.map(normalizeProductText);
+  const normalized = headers.map(header =>
+    normalizeProductText(header)
+  );
 
   for (const alt of alternatives) {
     const index = normalized.indexOf(
@@ -761,57 +998,35 @@ function findHeader(headers, alternatives) {
 
   return -1;
 }
-
 // ============================================
-// LOAD REFERENCE EXCEL FROM GITHUB
+// READ REFERENCE EXCEL WORKBOOK
 // ============================================
 
-async function loadReferenceWorkbookFromGitHub() {
-  try {
-    if (!window.XLSX) {
-      throw new Error("Excel reader did not load.");
-    }
+function parseReferenceWorkbook(buffer) {
+  if (!window.XLSX) {
+    throw new Error(
+      "Excel reader is not loaded. Check the SheetJS script in index.html."
+    );
+  }
 
-    setStatus("Loading reference database from GitHub...");
+  const workbook = XLSX.read(buffer, {
+    type: "array"
+  });
 
-    const response = await fetch(
-      REFERENCE_FILE + "?v=" + Date.now(),
-      { cache: "no-store" }
+  const imported = [];
+
+  workbook.SheetNames.forEach(sheetName => {
+    const rows = XLSX.utils.sheet_to_json(
+      workbook.Sheets[sheetName],
+      {
+        defval: "",
+        raw: false
+      }
     );
 
-    if (!response.ok) {
-      throw new Error(
-        "reference.xlsx not found in GitHub repository root."
-      );
-    }
+    if (!rows.length) return;
 
-    const buffer = await response.arrayBuffer();
-
-    const workbook = XLSX.read(buffer, {
-      type: "array",
-      sheetRows: 40000
-    });
-
-    const sheet =
-      workbook.Sheets[workbook.SheetNames[0]];
-
-    if (!sheet) {
-      throw new Error("No worksheet found.");
-    }
-
-    const rows = XLSX.utils.sheet_to_json(sheet, {
-      header: 1,
-      defval: "",
-      raw: false
-    });
-
-    if (!rows.length) {
-      throw new Error("Reference worksheet is empty.");
-    }
-
-    const headers = rows[0].map(value =>
-      String(value || "").trim()
-    );
+    const headers = Object.keys(rows[0]);
 
     const descIndex = findHeader(headers, [
       "Description of Items",
@@ -841,136 +1056,199 @@ async function loadReferenceWorkbookFromGitHub() {
       "Mfg Address"
     ]);
 
-    if (descIndex < 0) {
-      throw new Error(
-        "Description of Items column not found."
-      );
-    }
+    if (descIndex < 0) return;
 
-    const unique = new Map();
-
-    for (let i = 1; i < rows.length; i++) {
-      const row = rows[i];
-
+    rows.forEach(row => {
       const description = String(
-        row[descIndex] || ""
+        row[headers[descIndex]] || ""
       ).trim();
 
-      if (!description) continue;
+      if (!description) return;
 
-      const key = normalizeProductText(description);
-      if (!key) continue;
-
-      const record = {
+      imported.push({
         description,
+        keywords: [description],
 
         endUse: endUseIndex >= 0
-          ? String(row[endUseIndex] || "").trim()
+          ? String(row[headers[endUseIndex]] || "").trim()
           : "",
 
         composition: compositionIndex >= 0
-          ? String(row[compositionIndex] || "").trim()
+          ? String(row[headers[compositionIndex]] || "").trim()
           : "",
 
+        name: "",
+
         address: manufactureIndex >= 0
-          ? String(row[manufactureIndex] || "").trim()
+          ? String(row[headers[manufactureIndex]] || "").trim()
           : ""
-      };
+      });
+    });
+  });
 
-      const existing = unique.get(key);
+  if (!imported.length) {
+    throw new Error(
+      "No usable product rows found in reference.xlsx. Check the five column headings."
+    );
+  }
 
-      if (!existing) {
-        unique.set(key, record);
-      } else {
-        if (!existing.endUse) existing.endUse = record.endUse;
-        if (!existing.composition) existing.composition = record.composition;
-        if (!existing.address) existing.address = record.address;
-      }
+  return imported;
+}
+
+// ============================================
+// AUTOMATICALLY LOAD REFERENCE.XLSX
+// ============================================
+
+async function loadReferenceWorkbookAutomatically() {
+  const status = $("referenceWorkbookStatus");
+
+  try {
+    if (!window.XLSX) {
+      throw new Error("Excel reader is not loaded.");
     }
 
-    referenceRecords = Array.from(unique.values());
-
-    if (!referenceRecords.length) {
-      throw new Error("No reference products found.");
+    if (status) {
+      status.textContent =
+        "Loading reference.xlsx from GitHub Pages...";
     }
 
-    setStatus(
-      "Reference database loaded successfully (" +
-      referenceRecords.length +
-      " products). Upload your invoice."
+    const response = await fetch(REFERENCE_FILE, {
+      cache: "no-store"
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        "Could not load " + REFERENCE_FILE +
+        " (HTTP " + response.status + ")."
+      );
+    }
+
+    const records = parseReferenceWorkbook(
+      await response.arrayBuffer()
+    );
+
+    referenceRecords = records;
+
+    await saveReferenceRecords(records);
+
+    if (status) {
+      status.textContent =
+        "Loaded " + records.length +
+        " reference products automatically from reference.xlsx.";
+    }
+
+    console.log(
+      "Reference workbook loaded:",
+      records.length,
+      "products"
     );
 
   } catch (error) {
-    referenceRecords = [];
-    console.error(error);
-
-    setStatus(
-      "Reference database error: " + error.message
+    console.error(
+      "Automatic reference workbook load failed:",
+      error
     );
+
+    if (status) {
+      status.textContent = referenceRecords.length
+        ? "Using " + referenceRecords.length +
+          " saved reference products. Automatic load failed: " +
+          error.message
+        : "Reference workbook not loaded: " +
+          error.message +
+          " Add reference.xlsx to the repository root.";
+    }
   }
 }
 
 // ============================================
-// GENERATE FIVE COLUMN OUTPUT
+// GENERATE CUSTOMS DESCRIPTIONS
 // ============================================
 
-function generateDescriptions(invoiceItems) {
-  customsRows = removeDuplicateItems(invoiceItems).map(item => {
-    const match = findReferenceRecord(item.description);
+function generateDescriptions() {
+  if (!invoiceItems.length) {
+    alert("Please upload an invoice or add an item manually.");
+    return;
+  }
 
-    // Use clean reference product name when it appears
-    // as a complete phrase in the invoice description.
-    let finalDescription = item.description;
+  // First match the invoice description against the reference workbook.
+  const preparedItems = removeDuplicateItems(invoiceItems).map(item => {
+    const rawDescription = String(
+      item.description || ""
+    ).trim();
 
-    if (match) {
-      const invoiceText =
-        " " + normalizeProductText(item.description) + " ";
+    const referenceMatch = findReferenceRecord(rawDescription);
 
-      const referenceText =
-        " " + normalizeProductText(match.description) + " ";
+    return {
+      item,
+      rawDescription,
+      referenceMatch,
+      cleanProductName: getCleanProductName(
+        rawDescription,
+        referenceMatch
+      )
+    };
+  });
 
-      if (invoiceText.includes(referenceText)) {
-        finalDescription = match.description;
-      }
-    }
+  // Remove duplicates after cleaning the product name.
+  const seenProducts = new Set();
 
-    let manufacturerDetails = "";
+  const uniqueItems = preparedItems.filter(entry => {
+    const key = normalizeProductText(
+      entry.cleanProductName
+    );
 
-    // Priority 1: Homemade product.
-    if (isHomemadeProduct(item.description)) {
-      manufacturerDetails = SELF_MADE_DETAILS;
-    }
+    if (!key || seenProducts.has(key)) return false;
 
-    // Priority 2: Manufacturer details from invoice.
-    else if (
-      item.manufacturerDetails &&
-      item.manufacturerDetails.trim()
-    ) {
-      manufacturerDetails = cleanManufacturerText(
-        item.manufacturerDetails
-      );
-    }
+    seenProducts.add(key);
+    return true;
+  });
 
-    // Priority 3: Manufacturer details from reference.
-    else if (match && match.address) {
-      manufacturerDetails = match.address;
-    }
+  customsRows = uniqueItems.map(entry => {
+    const item = entry.item;
+    const rawDescription = entry.rawDescription;
+    const referenceMatch = entry.referenceMatch;
+    const cleanProductName = entry.cleanProductName;
 
-    // Priority 4: Default address.
-    else {
-      manufacturerDetails = DEFAULT_MANUFACTURE_DETAILS;
+    const isHomemade =
+      /\bhome\s*-?\s*made\b|\bhomemade\b/i.test(rawDescription);
+
+    // Manufacturer priority:
+    // 1. Homemade rule
+    // 2. Invoice MANUFACTURER NAME AND ADDRESS
+    // 3. Reference workbook
+    // 4. DMart fallback
+
+    let manufactureDetails = "";
+
+    if (isHomemade) {
+      manufactureDetails =
+        "Self-made by the shipper @ his / her residence in INDIA .";
+
+    } else if (item.manufacturerAddress) {
+      manufactureDetails = item.manufacturerAddress;
+
+    } else if (referenceMatch && referenceMatch.address) {
+      manufactureDetails = String(
+        referenceMatch.address
+      ).trim();
+
+    } else {
+      manufactureDetails = DEFAULT_MANUFACTURE_DETAILS;
     }
 
     return {
-      "Description of Items": finalDescription,
+      "Description of Items": cleanProductName,
 
-      // Only from reference. No match = blank.
-      "End Use": match ? match.endUse : "",
+      "End Use": referenceMatch
+        ? referenceMatch.endUse || ""
+        : "",
 
-      // Only from reference. No match = blank.
-      "Product Composition": match ? match.composition : "",
+      "Product Composition": referenceMatch
+        ? referenceMatch.composition || ""
+        : "",
 
-      "Manufacture Details": manufacturerDetails,
+      "Manufacture Details": manufactureDetails,
 
       "Packing Type": PACKING_TEXT
     };
@@ -978,10 +1256,16 @@ function generateDescriptions(invoiceItems) {
 
   renderCustoms();
 
-  $("downloadExcelBtn").disabled = !customsRows.length;
+  if ($("downloadExcelBtn")) {
+    $("downloadExcelBtn").disabled = !customsRows.length;
+  }
 
-  $("exportStatus").textContent =
-    customsRows.length + " unique products ready for Excel.";
+  if ($("exportStatus")) {
+    $("exportStatus").textContent =
+      uniqueItems.length +
+      " unique clean product description(s) generated. " +
+      "Standard packing type applied to all rows.";
+  }
 }
 
 // ============================================
@@ -990,6 +1274,9 @@ function generateDescriptions(invoiceItems) {
 
 function renderCustoms() {
   const body = $("customsTableBody");
+
+  if (!body) return;
+
   body.innerHTML = "";
 
   const fields = [
@@ -1009,12 +1296,7 @@ function renderCustoms() {
 
       textarea.value = record[field] || "";
 
-      textarea.setAttribute(
-        "aria-label",
-        field + " row " + (index + 1)
-      );
-
-      textarea.addEventListener("input", () => {
+      textarea.addEventListener("input", function () {
         customsRows[index][field] = textarea.value;
       });
 
@@ -1022,6 +1304,23 @@ function renderCustoms() {
       row.appendChild(td);
     });
 
+    const td = document.createElement("td");
+    const button = document.createElement("button");
+
+    button.type = "button";
+    button.textContent = "Remove";
+    button.className = "delete-btn";
+
+    button.addEventListener("click", function () {
+      customsRows.splice(index, 1);
+      renderCustoms();
+
+      $("downloadExcelBtn").disabled =
+        !customsRows.length;
+    });
+
+    td.appendChild(button);
+    row.appendChild(td);
     body.appendChild(row);
   });
 }
@@ -1032,12 +1331,14 @@ function renderCustoms() {
 
 function downloadExcel() {
   if (!customsRows.length) {
-    alert("Generate descriptions first.");
+    alert("Generate customs descriptions first.");
     return;
   }
 
   if (!window.XLSX) {
-    alert("Excel library did not load.");
+    alert(
+      "Excel library not loaded. Check your internet connection."
+    );
     return;
   }
 
@@ -1051,7 +1352,9 @@ function downloadExcel() {
 
   const sheet = XLSX.utils.json_to_sheet(
     customsRows,
-    { header: headers }
+    {
+      header: headers
+    }
   );
 
   sheet["!cols"] = [
@@ -1059,7 +1362,7 @@ function downloadExcel() {
     { wch: 30 },
     { wch: 40 },
     { wch: 55 },
-    { wch: 55 }
+    { wch: 35 }
   ];
 
   const workbook = XLSX.utils.book_new();
@@ -1075,6 +1378,87 @@ function downloadExcel() {
     "Customs_Clearance_Descriptions.xlsx"
   );
 
-  $("exportStatus").textContent =
-    "Excel file downloaded successfully.";
+  if ($("exportStatus")) {
+    $("exportStatus").textContent =
+      "Excel file downloaded successfully.";
+  }
+}
+
+// ============================================
+// MANUFACTURER DATABASE IMPORT / EXPORT
+// ============================================
+
+function exportDatabase() {
+  const blob = new Blob(
+    [JSON.stringify(manufacturers, null, 2)],
+    {
+      type: "application/json"
+    }
+  );
+
+  downloadBlob(
+    blob,
+    "manufacturer-database.json"
+  );
+}
+
+async function importDatabase(event) {
+  const file = event.target.files[0];
+
+  if (!file) return;
+
+  try {
+    const records = JSON.parse(
+      await file.text()
+    );
+
+    if (!Array.isArray(records)) {
+      throw new Error("Invalid database format.");
+    }
+
+    const validRecords = records.filter(record =>
+      record &&
+      Array.isArray(record.keywords) &&
+      typeof record.name === "string"
+    );
+
+    manufacturers = manufacturers.concat(validRecords);
+
+    saveDatabase();
+
+    alert(
+      validRecords.length +
+      " manufacturer record(s) imported successfully."
+    );
+
+  } catch (error) {
+    console.error(error);
+
+    alert(
+      "Invalid manufacturer database JSON file."
+    );
+
+  } finally {
+    event.target.value = "";
+  }
+}
+
+// ============================================
+// DOWNLOAD FILE HELPER
+// ============================================
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+
+  link.href = url;
+  link.download = filename;
+
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+
+  setTimeout(function () {
+    URL.revokeObjectURL(url);
+  }, 1000);
 }
