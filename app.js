@@ -505,3 +505,436 @@ function renderInvoiceItems() {
       '<tr><td colspan="6">No invoice items extracted.</td></tr>';
   }
 }
+
+// ============================================
+// MANUFACTURER DATABASE
+// ============================================
+
+function loadManufacturers() {
+  try {
+    manufacturers = JSON.parse(
+      localStorage.getItem(DB_KEY) || "[]"
+    );
+
+    if (!Array.isArray(manufacturers)) {
+      manufacturers = [];
+    }
+  } catch (error) {
+    console.error("Manufacturer database error:", error);
+    manufacturers = [];
+  }
+
+  renderManufacturers();
+}
+
+function saveDatabase() {
+  try {
+    localStorage.setItem(DB_KEY, JSON.stringify(manufacturers));
+    renderManufacturers();
+  } catch (error) {
+    console.error(error);
+    alert("Could not save manufacturer database.");
+  }
+}
+
+function saveManufacturer() {
+  const keywords = $("mfgKeywords").value
+    .split(",")
+    .map(value => value.trim().toLowerCase())
+    .filter(Boolean);
+
+  const record = {
+    id: String(Date.now()),
+    keywords: keywords,
+    name: $("mfgName").value.trim(),
+    address: $("mfgAddress").value.trim(),
+    endUse: $("mfgEndUse").value.trim(),
+    composition: $("mfgComposition").value.trim(),
+    packing: $("mfgPacking").value.trim()
+  };
+
+  if (!keywords.length || !record.name || !record.address) {
+    alert("Enter keywords, manufacturer name and full address.");
+    return;
+  }
+
+  manufacturers.push(record);
+  saveDatabase();
+
+  [
+    "mfgKeywords",
+    "mfgName",
+    "mfgAddress",
+    "mfgEndUse",
+    "mfgComposition",
+    "mfgPacking"
+  ].forEach(id => {
+    $(id).value = "";
+  });
+
+  alert("Manufacturer details saved successfully.");
+}
+
+function renderManufacturers() {
+  const list = $("manufacturerList");
+  if (!list) return;
+
+  list.innerHTML = "";
+
+  manufacturers.forEach(m => {
+    const card = document.createElement("div");
+    card.className = "manufacturer-card";
+
+    const info = document.createElement("div");
+
+    const name = document.createElement("strong");
+    name.textContent = m.name || "";
+
+    const address = document.createElement("p");
+    address.textContent = m.address || "";
+
+    const keywords = document.createElement("p");
+    keywords.textContent =
+      "Keywords: " + (m.keywords || []).join(", ");
+
+    info.append(name, address, keywords);
+
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Delete";
+    button.className = "delete-btn";
+
+    button.addEventListener("click", function () {
+      manufacturers = manufacturers.filter(
+        item => item.id !== m.id
+      );
+      saveDatabase();
+    });
+
+    card.append(info, button);
+    list.appendChild(card);
+  });
+}
+
+// ============================================
+// PRODUCT MATCHING
+// ============================================
+
+function tokenSet(value) {
+  return new Set(
+    normalizeProductText(value)
+      .split(" ")
+      .filter(word => word.length > 1)
+  );
+}
+
+function similarityScore(a, b) {
+  const aa = tokenSet(a);
+  const bb = tokenSet(b);
+
+  if (!aa.size || !bb.size) return 0;
+
+  let common = 0;
+
+  aa.forEach(word => {
+    if (bb.has(word)) common++;
+  });
+
+  return (2 * common) / (aa.size + bb.size);
+}
+
+function findReferenceRecord(description) {
+  const target = normalizeProductText(description);
+
+  if (!target) return null;
+
+  let best = null;
+  let bestScore = 0;
+
+  referenceRecords.forEach(record => {
+    const candidates = [
+      record.description,
+      ...(record.keywords || [])
+    ].filter(Boolean);
+
+    candidates.forEach(candidate => {
+      const source = normalizeProductText(candidate);
+
+      if (!source) return;
+
+      let score = 0;
+
+      if (source === target) {
+        score = 1;
+      } else if (source.includes(target) || target.includes(source)) {
+        score = Math.min(
+          0.96,
+          0.78 +
+          (Math.min(source.length, target.length) /
+            Math.max(source.length, target.length)) * 0.18
+        );
+      } else {
+        score = similarityScore(target, source);
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = record;
+      }
+    });
+  });
+
+  return bestScore >= 0.42 ? best : null;
+}
+
+function findManufacturer(description) {
+  const referenceMatch = findReferenceRecord(description);
+
+  if (referenceMatch) return referenceMatch;
+
+  const product = normalizeProductText(description);
+
+  let best = null;
+  let bestScore = 0;
+
+  manufacturers.forEach(record => {
+    (record.keywords || []).forEach(keyword => {
+      const key = normalizeProductText(keyword);
+
+      if (!key) return;
+
+      const score = product.includes(key)
+        ? 1
+        : similarityScore(product, key);
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = record;
+      }
+    });
+  });
+
+  return bestScore >= 0.42 ? best : null;
+}
+
+// ============================================
+// AUTOMATIC REFERENCE EXCEL FROM GITHUB
+// ============================================
+
+function findHeader(headers, alternatives) {
+  const normalized = headers.map(header =>
+    normalizeProductText(header)
+  );
+
+  for (const alt of alternatives) {
+    const index = normalized.indexOf(
+      normalizeProductText(alt)
+    );
+
+    if (index >= 0) return index;
+  }
+
+  return -1;
+}
+
+function setReferenceStatus(message) {
+  let status = $("referenceDatabaseStatus");
+
+  if (!status) {
+    status = document.createElement("p");
+    status.id = "referenceDatabaseStatus";
+
+    status.style.cssText =
+      "margin:8px 0;padding:8px;border-radius:6px;background:#f3f4f6;color:#333;font-size:14px;";
+
+    const anchor = $("fileStatus") || $("exportStatus");
+
+    if (anchor && anchor.parentNode) {
+      anchor.parentNode.insertBefore(status, anchor.nextSibling);
+    } else {
+      document.body.insertBefore(
+        status,
+        document.body.firstChild
+      );
+    }
+  }
+
+  status.textContent = message;
+}
+
+async function loadReferenceWorkbookFromGitHub() {
+  referenceReady = false;
+  referenceRecords = [];
+
+  setReferenceStatus(
+    "Loading the main reference database from GitHub..."
+  );
+
+  try {
+    if (!window.XLSX) {
+      throw new Error(
+        "SheetJS Excel library is not loaded. Check index.html script tags."
+      );
+    }
+
+    const response = await fetch(REFERENCE_FILE, {
+      cache: "no-store"
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        "Could not find reference.xlsx in the GitHub repository root. Upload the workbook and name it reference.xlsx."
+      );
+    }
+
+    const buffer = await response.arrayBuffer();
+
+    // Limit parsing to the first 40,000 rows.
+    // The reference workbook's product data is within this range.
+    const workbook = XLSX.read(buffer, {
+      type: "array",
+      sheetRows: 40000
+    });
+
+    const sheetName = workbook.SheetNames[0];
+
+    if (!sheetName) {
+      throw new Error("The reference workbook has no worksheets.");
+    }
+
+    const sheet = workbook.Sheets[sheetName];
+
+    const rows = XLSX.utils.sheet_to_json(sheet, {
+      defval: "",
+      raw: false
+    });
+
+    if (!rows.length) {
+      throw new Error("The first worksheet is empty.");
+    }
+
+    const headers = Object.keys(rows[0]);
+
+    const descIndex = findHeader(headers, [
+      "Description of Items",
+      "Description of Item",
+      "Description",
+      "Product Description",
+      "Item Description"
+    ]);
+
+    const endUseIndex = findHeader(headers, [
+      "End Use",
+      "Enduse",
+      "Use"
+    ]);
+
+    const compositionIndex = findHeader(headers, [
+      "Product Composition",
+      "Composition",
+      "Material Composition"
+    ]);
+
+    const manufactureIndex = findHeader(headers, [
+      "Manufacture Details",
+      "Manufacturer Details",
+      "Manufacturer",
+      "Mfg Details",
+      "Mfg Address"
+    ]);
+
+    if (descIndex < 0) {
+      throw new Error(
+        "The workbook must contain a Description of Items column."
+      );
+    }
+
+    const imported = [];
+    const seen = new Set();
+    const recordByKey = new Map();
+
+    rows.forEach(row => {
+      const description = String(
+        row[headers[descIndex]] || ""
+      ).trim();
+
+      if (
+        !description ||
+        normalizeProductText(description) === "description items"
+      ) {
+        return;
+      }
+
+      const key = normalizeProductText(description);
+
+      const record = {
+        description: description,
+        keywords: [description],
+
+        endUse: endUseIndex >= 0
+          ? String(row[headers[endUseIndex]] || "").trim()
+          : "",
+
+        composition: compositionIndex >= 0
+          ? String(row[headers[compositionIndex]] || "").trim()
+          : "",
+
+        name: "",
+
+        address: manufactureIndex >= 0
+          ? String(row[headers[manufactureIndex]] || "").trim()
+          : ""
+      };
+
+      if (!seen.has(key)) {
+        seen.add(key);
+        imported.push(record);
+        recordByKey.set(key, record);
+      } else {
+        const existing = recordByKey.get(key);
+
+        if (existing) {
+          if (!existing.endUse && record.endUse) {
+            existing.endUse = record.endUse;
+          }
+
+          if (!existing.composition && record.composition) {
+            existing.composition = record.composition;
+          }
+
+          if (!existing.address && record.address) {
+            existing.address = record.address;
+          }
+        }
+      }
+    });
+
+    if (!imported.length) {
+      throw new Error(
+        "No product records were found in the reference workbook."
+      );
+    }
+
+    referenceRecords = imported;
+    referenceReady = true;
+
+    setReferenceStatus(
+      "Main reference database loaded from GitHub: " +
+      imported.length +
+      " unique products ready."
+    );
+
+    console.log(
+      "GitHub reference database loaded:",
+      imported.length,
+      "unique products"
+    );
+
+  } catch (error) {
+    console.error("GitHub reference database error:", error);
+
+    setReferenceStatus(
+      "Reference database not loaded: " + error.message
+    );
+  }
+}
