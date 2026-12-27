@@ -2,19 +2,21 @@
 "use strict";
 
 // ============================================
-// CUSTOMS CLEARANCE DESCRIPTION GENERATOR
+// CUSTOMS CLEARANCE AUTO DESCRIPTION GENERATOR
 // ============================================
 
 const $ = id => document.getElementById(id);
 
 const DB_KEY = "customs_manufacturer_database";
+const PDF_VERSION = "3.11.174";
 
 let invoiceItems = [];
 let manufacturers = [];
 let customsRows = [];
 
 const PDF_WORKER =
-  "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/" +
+  PDF_VERSION + "/pdf.worker.min.js";
 
 // ============================================
 // INITIALIZATION
@@ -32,7 +34,7 @@ function initialize() {
 
   if (missing.length) {
     console.error("Missing HTML elements:", missing);
-    setStatus("Website setup error: " + missing.join(", "));
+    setStatus("Missing HTML elements: " + missing.join(", "));
     return;
   }
 
@@ -40,18 +42,11 @@ function initialize() {
 
   $("invoiceFile").addEventListener("change", function () {
     const file = this.files[0];
-
-    setStatus(
-      file
-        ? "Selected: " + file.name
-        : "Please select an invoice PDF."
-    );
+    setStatus(file ? "Selected: " + file.name : "Please select an invoice PDF.");
   });
 
   if ($("addItemBtn")) {
-    $("addItemBtn").addEventListener("click", function () {
-      addInvoiceItem();
-    });
+    $("addItemBtn").addEventListener("click", () => addInvoiceItem());
   }
 
   if ($("saveMfgBtn")) {
@@ -79,18 +74,15 @@ function initialize() {
   console.log("Customs Clearance application initialized.");
 }
 
+function setStatus(message) {
+  const status = $("fileStatus");
+  if (status) status.textContent = message;
+}
+
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", initialize);
 } else {
   initialize();
-}
-
-function setStatus(message) {
-  const status = $("fileStatus");
-
-  if (status) {
-    status.textContent = message;
-  }
 }
 
 // ============================================
@@ -106,18 +98,17 @@ async function extractInvoice() {
   }
 
   if (!file.name.toLowerCase().endsWith(".pdf")) {
-    setStatus("Please select a valid PDF file.");
+    setStatus("Please select a PDF file.");
     return;
   }
 
   if (!window.pdfjsLib) {
-    setStatus("PDF.js library not loaded. Check your internet connection.");
-    console.error("PDF.js is unavailable.");
+    setStatus("PDF.js is not loaded. Check your internet connection.");
+    console.error("PDF.js library not found.");
     return;
   }
 
   const button = $("extractBtn");
-
   button.disabled = true;
   button.textContent = "Reading PDF...";
 
@@ -135,50 +126,48 @@ async function extractInvoice() {
     let allItems = [];
 
     for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
-      setStatus(
-        "Reading page " + pageNo + " of " + pdf.numPages + "..."
-      );
+      setStatus("Reading page " + pageNo + " of " + pdf.numPages + "...");
 
       const page = await pdf.getPage(pageNo);
       const content = await page.getTextContent();
 
-      const pageItems = content.items
-        .filter(item => item.str && item.str.trim())
-        .map(item => ({
-          text: item.str.trim(),
-          x: item.transform[4],
-          y: item.transform[5],
-          page: pageNo
-        }));
-
-      allItems.push(...pageItems);
+      content.items.forEach(item => {
+        if (item.str && item.str.trim()) {
+          allItems.push({
+            text: item.str.trim(),
+            x: item.transform[4],
+            y: item.transform[5],
+            page: pageNo
+          });
+        }
+      });
     }
 
     if (!allItems.length) {
       throw new Error(
-        "No selectable text found. This PDF may require OCR."
+        "No selectable text found. This PDF may be scanned and require OCR."
       );
     }
 
-    console.log("PDF text items:", allItems);
+    console.log("PDF text extracted:", allItems);
 
     const lines = reconstructLines(allItems);
 
-    console.log("Reconstructed PDF lines:", lines);
+    console.log("PDF reconstructed lines:", lines);
 
-    let results = extractRowsByPosition(allItems);
+    let results = extractRowsByText(lines);
 
     if (!results.length) {
-      console.log("Position extraction did not find rows. Trying text extraction.");
-
-      results = extractRowsByText(lines);
+      results = extractRowsByPosition(allItems);
     }
 
     results = removeDuplicateItems(results);
 
     if (!results.length) {
+      console.error("Full PDF text:", lines);
+
       throw new Error(
-        "PDF text was read, but invoice rows could not be recognized. Check the Console for extracted PDF text."
+        "PDF opened, but invoice item rows were not recognized. Please share the Console output."
       );
     }
 
@@ -203,8 +192,7 @@ async function extractInvoice() {
     console.log("Final invoice items:", results);
 
   } catch (error) {
-    console.error("Invoice extraction error:", error);
-
+    console.error("PDF extraction error:", error);
     setStatus("Extraction failed: " + error.message);
 
   } finally {
@@ -214,287 +202,93 @@ async function extractInvoice() {
 }
 
 // ============================================
-// RECONSTRUCT PDF LINES
+// RECONSTRUCT PDF TEXT INTO LINES
 // ============================================
 
 function reconstructLines(items) {
-  const groups = [];
+  const pages = [...new Set(items.map(item => item.page))];
+  const output = [];
 
-  const sorted = [...items].sort(function (a, b) {
-    if (a.page !== b.page) {
-      return a.page - b.page;
-    }
+  pages.forEach(pageNo => {
+    const pageItems = items
+      .filter(item => item.page === pageNo)
+      .sort((a, b) => {
+        if (Math.abs(a.y - b.y) > 3) {
+          return b.y - a.y;
+        }
+        return a.x - b.x;
+      });
 
-    if (Math.abs(a.y - b.y) > 3) {
-      return b.y - a.y;
-    }
+    const groups = [];
 
-    return a.x - b.x;
-  });
+    pageItems.forEach(item => {
+      let group = groups.find(g => Math.abs(g.y - item.y) <= 3);
 
-  for (const item of sorted) {
-    let group = groups.find(function (g) {
-      return g.page === item.page &&
-        Math.abs(g.y - item.y) <= 3;
-    });
-
-    if (!group) {
-      group = {
-        page: item.page,
-        y: item.y,
-        items: []
-      };
-
-      groups.push(group);
-    }
-
-    group.items.push(item);
-  }
-
-  return groups
-    .sort(function (a, b) {
-      if (a.page !== b.page) {
-        return a.page - b.page;
+      if (!group) {
+        group = { y: item.y, items: [] };
+        groups.push(group);
       }
 
-      return b.y - a.y;
-    })
-    .map(function (group) {
-      return group.items
+      group.items.push(item);
+    });
+
+    groups.sort((a, b) => b.y - a.y);
+
+    groups.forEach(group => {
+      const line = group.items
         .sort((a, b) => a.x - b.x)
         .map(item => item.text)
         .join(" ")
         .replace(/\s+/g, " ")
         .trim();
-    })
-    .filter(Boolean);
-}
 
-// ============================================
-// FIND INVOICE COLUMN POSITIONS
-// ============================================
-
-function findColumnPositions(items) {
-  const groups = [];
-
-  for (const item of items) {
-    let group = groups.find(g =>
-      g.page === item.page &&
-      Math.abs(g.y - item.y) <= 3
-    );
-
-    if (!group) {
-      group = {
-        page: item.page,
-        y: item.y,
-        items: []
-      };
-
-      groups.push(group);
-    }
-
-    group.items.push(item);
-  }
-
-  const headerPatterns = {
-    description: /DESCRIPTION\s+OF\s+GOODS/i,
-    manufacturer: /MANUFACTURER/i,
-    country: /COUNTRY/i,
-    hs: /HS\s*CODE/i,
-    qty: /\bQTY\b|\bQUANTITY\b/i,
-    unit: /\bUNIT\b|\bUOM\b/i
-  };
-
-  for (const group of groups) {
-    const found = {};
-
-    for (const item of group.items) {
-      const text = item.text.toUpperCase().replace(/\s+/g, " ");
-
-      for (const field in headerPatterns) {
-        if (headerPatterns[field].test(text)) {
-          found[field] = item.x;
-        }
-      }
-    }
-
-    if (
-      found.description !== undefined &&
-      found.hs !== undefined
-    ) {
-      return {
-        description: found.description,
-        manufacturer: found.manufacturer,
-        country: found.country,
-        hs: found.hs,
-        qty: found.qty,
-        unit: found.unit
-      };
-    }
-  }
-
-  return null;
-}
-
-// ============================================
-// POSITION-BASED ROW EXTRACTION
-// ============================================
-
-function extractRowsByPosition(items) {
-  const results = [];
-
-  const pages = [...new Set(items.map(item => item.page))];
-
-  for (const pageNo of pages) {
-    const pageItems = items.filter(item => item.page === pageNo);
-
-    const header = findColumnPositions(pageItems);
-
-    if (!header) {
-      console.log("Column header not detected on page:", pageNo);
-      continue;
-    }
-
-    const hsItems = pageItems.filter(item => {
-      const value = item.text.replace(/\D/g, "");
-      return /^\d{8,10}$/.test(value);
+      if (line) output.push(line);
     });
+  });
 
-    for (const hsItem of hsItems) {
-      const hs = hsItem.text.replace(/\D/g, "");
-
-      if (hs.length < 8 || hs.length > 10) {
-        continue;
-      }
-
-      const sameLine = pageItems.filter(item =>
-        Math.abs(item.y - hsItem.y) <= 3
-      );
-
-      const unitItem = sameLine.find(item =>
-        item.x >= (header.unit !== undefined ? header.unit - 5 : 0) &&
-        (header.description === undefined || item.x < header.description) === false &&
-        /^(PCS|PC|NOS|KG|SET|BOX|UNIT|PAIR|PR|DOZ)$/i.test(item.text)
-      );
-
-      if (!unitItem) {
-        continue;
-      }
-
-      const countryItem = sameLine.find(item =>
-        header.country !== undefined &&
-        item.x >= header.country - 5 &&
-        item.x < header.hs &&
-        /^(IN|IND|INDIA|US|USA|GB|UK)$/i.test(item.text)
-      );
-
-      const qtyItem = sameLine.find(item =>
-        header.qty !== undefined &&
-        item.x >= header.qty - 5 &&
-        /^\d+(?:\.\d+)?$/.test(item.text.replace(/,/g, ""))
-      );
-
-      const previousHs = hsItems
-        .filter(item => item.y > hsItem.y + 3)
-        .sort((a, b) => a.y - b.y)[0];
-
-      const nextHs = hsItems
-        .filter(item => item.y < hsItem.y - 3)
-        .sort((a, b) => b.y - a.y)[0];
-
-      const upperLimit = previousHs
-        ? previousHs.y - 3
-        : Infinity;
-
-      const lowerLimit = nextHs
-        ? nextHs.y + 3
-        : hsItem.y - 45;
-
-      let descriptionEnd = header.manufacturer;
-
-      if (descriptionEnd === undefined) {
-        descriptionEnd = header.country;
-      }
-
-      if (descriptionEnd === undefined) {
-        descriptionEnd = header.hs;
-      }
-
-      const descriptionParts = pageItems
-        .filter(item =>
-          item.x >= header.description - 3 &&
-          item.x < descriptionEnd - 2 &&
-          item.y <= upperLimit &&
-          item.y >= lowerLimit
-        )
-        .sort((a, b) => {
-          if (Math.abs(a.y - b.y) > 2) {
-            return b.y - a.y;
-          }
-
-          return a.x - b.x;
-        })
-        .map(item => item.text);
-
-      let description = cleanDescription(
-        descriptionParts.join(" ")
-      );
-
-      if (!description) {
-        continue;
-      }
-
-      results.push({
-        description: description,
-        qty: qtyItem ? qtyItem.text.replace(/,/g, "") : "",
-        unit: unitItem.text.toUpperCase(),
-        hs: hs,
-        country: countryItem ? countryItem.text.toUpperCase() : ""
-      });
-    }
-  }
-
-  return results;
+  return output;
 }
 
 // ============================================
-// TEXT-BASED FALLBACK EXTRACTION
+// TEXT-BASED INVOICE EXTRACTION
 // ============================================
 
 function extractRowsByText(lines) {
   const results = [];
 
-  const units = "PCS|PC|NOS|KG|SET|BOX|UNIT|PAIR|PR|DOZ";
+  const unitPattern =
+    "PCS|PC|NOS|KG|SET|BOX|UNIT|PAIR|PR|DOZ";
+
+  const countryPattern =
+    "IN|IND|INDIA|US|USA|GB|UK";
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].replace(/\s+/g, " ").trim();
 
-    const hsMatch = line.match(/\b(\d{8,10})\b/);
-
-    if (!hsMatch) {
-      continue;
-    }
+    const hsMatch = line.match(/\b\d{8,10}\b/);
+    if (!hsMatch) continue;
 
     const prefix = line.substring(0, hsMatch.index).trim();
 
     const startMatch = prefix.match(
-      new RegExp("^\\d+\\s+\\d+\\s+(" + units + ")\\s+(.+)$", "i")
+      new RegExp(
+        "^\\d+\\s+\\d+\\s+(" + unitPattern + ")\\s+(.+)$",
+        "i"
+      )
     );
 
-    if (!startMatch) {
-      continue;
-    }
+    if (!startMatch) continue;
 
-    const descriptionAndManufacturer = startMatch[2];
-
-    let description = descriptionAndManufacturer;
+    let description = startMatch[2];
 
     const countryMatch = line.match(
-      /\b(IN|IND|INDIA|US|USA|GB|UK)\b/i
+      new RegExp("\\b(" + countryPattern + ")\\b", "i")
     );
 
     if (countryMatch) {
-      const countryPosition = description.indexOf(countryMatch[0]);
+      const countryPosition = description
+        .toUpperCase()
+        .indexOf(countryMatch[0].toUpperCase());
 
       if (countryPosition >= 0) {
         description = description.substring(0, countryPosition);
@@ -503,26 +297,32 @@ function extractRowsByText(lines) {
 
     description = cleanDescription(description);
 
-    if (!description) {
-      continue;
-    }
+    if (!description) continue;
 
     const tail = line.substring(hsMatch.index + hsMatch[0].length);
-
     const numbers = tail.match(/\d+(?:\.\d+)?/g) || [];
 
     let qty = numbers.length ? numbers[0] : "";
 
-    // Some invoices place quantity after the weight column.
-    if (numbers.length >= 2) {
-      qty = numbers[1];
+    // Check the next line for wrapped description text.
+    const nextLine = lines[i + 1] || "";
+
+    if (
+      nextLine &&
+      !/\b\d{8,10}\b/.test(nextLine) &&
+      !/^\s*\d+\s+\d+\s+/i.test(nextLine) &&
+      !/TOTAL|SUBTOTAL|INVOICE TOTAL/i.test(nextLine)
+    ) {
+      if (nextLine.length < 150) {
+        description += " " + nextLine;
+      }
     }
 
     results.push({
-      description: description,
+      description: cleanDescription(description),
       qty: qty,
       unit: startMatch[1].toUpperCase(),
-      hs: hsMatch[1],
+      hs: hsMatch[0],
       country: countryMatch ? countryMatch[1].toUpperCase() : ""
     });
   }
@@ -531,20 +331,84 @@ function extractRowsByText(lines) {
 }
 
 // ============================================
-// CLEAN DESCRIPTIONS
+// POSITION-BASED FALLBACK
+// ============================================
+
+function extractRowsByPosition(items) {
+  const results = [];
+
+  const hsItems = items.filter(item =>
+    /^\d{8,10}$/.test(item.text.replace(/\D/g, ""))
+  );
+
+  hsItems.forEach(hsItem => {
+    const hs = hsItem.text.replace(/\D/g, "");
+
+    const sameLine = items.filter(item =>
+      item.page === hsItem.page &&
+      Math.abs(item.y - hsItem.y) <= 3
+    );
+
+    const unitItem = sameLine.find(item =>
+      /^(PCS|PC|NOS|KG|SET|BOX|UNIT|PAIR|PR|DOZ)$/i.test(item.text)
+    );
+
+    if (!unitItem) return;
+
+    const countryItem = sameLine.find(item =>
+      /^(IN|IND|INDIA|US|USA|GB|UK)$/i.test(item.text)
+    );
+
+    const qtyCandidates = sameLine
+      .filter(item =>
+        /^\d+(?:\.\d+)?$/.test(item.text.replace(/,/g, "")) &&
+        item.x > unitItem.x
+      )
+      .sort((a, b) => a.x - b.x);
+
+    const descriptionParts = sameLine
+      .filter(item =>
+        item.x > unitItem.x &&
+        item.x < hsItem.x &&
+        item !== countryItem
+      )
+      .sort((a, b) => a.x - b.x)
+      .map(item => item.text);
+
+    const description = cleanDescription(
+      descriptionParts.join(" ")
+    );
+
+    if (!description) return;
+
+    results.push({
+      description: description,
+      qty: qtyCandidates.length
+        ? qtyCandidates[qtyCandidates.length - 1].text
+        : "",
+      unit: unitItem.text.toUpperCase(),
+      hs: hs,
+      country: countryItem ? countryItem.text.toUpperCase() : ""
+    });
+  });
+
+  return results;
+}
+
+// ============================================
+// CLEAN DESCRIPTION
 // ============================================
 
 function cleanDescription(value) {
   return String(value || "")
     .replace(/\s+/g, " ")
-    .replace(/^DESCRIPTION\s+OF\s+GOODS/i, "")
-    .replace(/^(ITEM\s+DESCRIPTION)/i, "")
-    .replace(/\s+(IN|IND|INDIA|US|USA|GB|UK)$/i, "")
+    .replace(/^DESCRIPTION\s+OF\s+GOODS\s*/i, "")
+    .replace(/^ITEM\s+DESCRIPTION\s*/i, "")
     .trim();
 }
 
 // ============================================
-// REMOVE DUPLICATE ROWS
+// REMOVE DUPLICATES
 // ============================================
 
 function removeDuplicateItems(items) {
@@ -557,9 +421,7 @@ function removeDuplicateItems(items) {
       item.qty
     ].join("|").toLowerCase();
 
-    if (seen.has(key)) {
-      return false;
-    }
+    if (seen.has(key)) return false;
 
     seen.add(key);
     return true;
@@ -584,7 +446,6 @@ function addInvoiceItem(item = {}) {
 
 function renderInvoiceItems() {
   const body = $("invoiceTable");
-
   if (!body) return;
 
   body.innerHTML = "";
@@ -652,13 +513,8 @@ function loadManufacturers() {
 
 function saveDatabase() {
   try {
-    localStorage.setItem(
-      DB_KEY,
-      JSON.stringify(manufacturers)
-    );
-
+    localStorage.setItem(DB_KEY, JSON.stringify(manufacturers));
     renderManufacturers();
-
   } catch (error) {
     console.error(error);
     alert("Could not save manufacturer database.");
@@ -705,7 +561,6 @@ function saveManufacturer() {
 
 function renderManufacturers() {
   const list = $("manufacturerList");
-
   if (!list) return;
 
   list.innerHTML = "";
@@ -737,7 +592,6 @@ function renderManufacturers() {
       manufacturers = manufacturers.filter(
         item => item.id !== m.id
       );
-
       saveDatabase();
     });
 
@@ -748,7 +602,6 @@ function renderManufacturers() {
 
 function findManufacturer(description) {
   const product = description.toLowerCase().trim();
-
   const matches = [];
 
   manufacturers.forEach(m => {
@@ -793,9 +646,7 @@ function generateDescriptions() {
             .filter(Boolean)
             .join(", ")
         : "",
-      "Packing Type": manufacturer
-        ? manufacturer.packing || ""
-        : ""
+      "Packing Type": manufacturer ? manufacturer.packing || "" : ""
     };
   });
 
@@ -806,7 +657,6 @@ function generateDescriptions() {
 
 function renderCustoms() {
   const body = $("customsTableBody");
-
   if (!body) return;
 
   body.innerHTML = "";
@@ -846,7 +696,6 @@ function renderCustoms() {
     button.addEventListener("click", function () {
       customsRows.splice(index, 1);
       renderCustoms();
-
       $("downloadExcelBtn").disabled = !customsRows.length;
     });
 
@@ -925,7 +774,6 @@ function exportDatabase() {
 
 async function importDatabase(event) {
   const file = event.target.files[0];
-
   if (!file) return;
 
   try {
@@ -942,7 +790,6 @@ async function importDatabase(event) {
     );
 
     manufacturers = manufacturers.concat(validRecords);
-
     saveDatabase();
 
     alert(
