@@ -1,235 +1,149 @@
-```html
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
   <title>Customs Clearance Auto Description Generator</title>
-
   <link rel="stylesheet" href="style.css">
-
-  <!-- PDF.js: Read invoice PDF -->
-  <script
-    src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"
-    defer>
-  </script>
-
-  <!-- SheetJS: Export Excel -->
-  <script
-    src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"
-    defer>
-  </script>
-
-  <!-- Main application JavaScript -->
-  <script src="app.js" defer></script>
 </head>
 
 <body>
 
-  <header class="header">
-    <h1>Customs Clearance Auto Description Generator</h1>
-    <p>Invoice PDF to Customs Description Excel</p>
-  </header>
+<header class="header">
+  <h1>Customs Clearance Auto Description Generator</h1>
+  <p>Invoice PDF to Customs Description Excel</p>
+</header>
 
-  <main class="container">
+<main class="container">
 
-    <!-- SECTION 1: UPLOAD INVOICE -->
-    <section class="card">
-      <h2>1. Upload Invoice PDF</h2>
+  <section class="card">
+    <h2>1. Upload Invoice PDF</h2>
+    <input type="file" id="invoiceFile" accept=".pdf,application/pdf">
+    <button id="extractBtn">Extract Invoice Details</button>
+    <p id="fileStatus">Please upload your commercial invoice.</p>
+  </section>
 
-      <input
-        type="file"
-        id="invoiceFile"
-        accept=".pdf,application/pdf"
-      >
+  <section class="card">
+    <h2>2. Extracted Invoice Items</h2>
 
-      <button type="button" id="extractBtn">
-        Extract Invoice Details
-      </button>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Description of Goods</th>
+            <th>Quantity</th>
+            <th>Unit</th>
+            <th>HS Code</th>
+            <th>Country</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody id="invoiceTable">
+          <tr><td colspan="6">No invoice items extracted.</td></tr>
+        </tbody>
+      </table>
+    </div>
 
-      <p id="fileStatus" aria-live="polite">
-        Please upload your commercial invoice.
-      </p>
-    </section>
+    <button class="secondary" id="addItemBtn">+ Add Item Manually</button>
 
+    <p class="note">
+      Invoice DESCRIPTION OF GOODS will be copied into
+      customs Description of Items.
+    </p>
+  </section>
 
-    <!-- SECTION 2: EXTRACTED ITEMS -->
-    <section class="card">
-      <h2>2. Extracted Invoice Items</h2>
+  <section class="card">
+    <h2>3. Manufacturer Reference Database</h2>
 
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Description of Goods</th>
-              <th>Quantity</th>
-              <th>Unit</th>
-              <th>HS Code</th>
-              <th>Country</th>
-              <th>Action</th>
-            </tr>
-          </thead>
+    <p id="referenceInfo">
+      The main reference Excel file is loaded automatically from GitHub.
+    </p>
 
-          <tbody id="invoiceTable">
-            <tr>
-              <td colspan="6">No invoice items extracted.</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <button type="button" class="secondary" id="addItemBtn">
-        + Add Item Manually
-      </button>
-
-      <p class="note">
-        Invoice DESCRIPTION OF GOODS will be copied exactly into
-        customs Description of Items.
-      </p>
-    </section>
-
-
-    <!-- SECTION 3: MANUFACTURER DATABASE -->
-    <section class="card">
-      <h2>3. Manufacturer Reference Database</h2>
-
-      <p>
-        Add manufacturer information once. The website will reuse
-        matching information for future invoices in this browser.
-      </p>
-
-      <div class="form-grid">
-
-        <label>
-          Product Keywords
-          <input
-            type="text"
-            id="mfgKeywords"
-            placeholder="Green Tea Powder, Tea Powder"
-          >
-        </label>
-
-        <label>
-          Manufacturer Name
-          <input
-            type="text"
-            id="mfgName"
-            placeholder="Manufacturer name"
-          >
-        </label>
-
-        <label class="full">
-          Manufacturer Full Address
-          <textarea
-            id="mfgAddress"
-            placeholder="Complete manufacturer address"
-          ></textarea>
-        </label>
-
-        <label>
-          End Use
-          <input
-            type="text"
-            id="mfgEndUse"
-            placeholder="Used for ..."
-          >
-        </label>
-
-        <label>
-          Product Composition
-          <input
-            type="text"
-            id="mfgComposition"
-            placeholder="Made from ..."
-          >
-        </label>
-
-        <label class="full">
-          Packing Type
-          <input
-            type="text"
-            id="mfgPacking"
-            placeholder="Packed in ..."
-          >
-        </label>
-
-      </div>
-
-      <button type="button" id="saveMfgBtn">
-        Save Manufacturer Details
-      </button>
-
-      <button type="button" class="secondary" id="exportDbBtn">
-        Export Manufacturer Database
-      </button>
-
+    <div class="form-grid">
       <label>
-        Import Manufacturer Database
-        <input
-          type="file"
-          id="importDbFile"
-          accept=".json,application/json"
-        >
+        Product Keywords
+        <input id="mfgKeywords" placeholder="Green Tea Powder, Tea Powder">
       </label>
 
-      <div id="manufacturerList"></div>
-    </section>
+      <label>
+        Manufacturer Name
+        <input id="mfgName" placeholder="Manufacturer name">
+      </label>
 
+      <label class="full">
+        Manufacturer Full Address
+        <textarea id="mfgAddress" placeholder="Complete manufacturer address"></textarea>
+      </label>
 
-    <!-- SECTION 4: CUSTOMS DESCRIPTIONS -->
-    <section class="card">
-      <h2>4. Generate Customs Descriptions</h2>
+      <label>
+        End Use
+        <input id="mfgEndUse" placeholder="Used for ...">
+      </label>
 
-      <button type="button" id="generateBtn">
-        Generate / Match Descriptions
-      </button>
+      <label>
+        Product Composition
+        <input id="mfgComposition" placeholder="Made from ...">
+      </label>
 
-      <p class="note">
-        Existing invoice item descriptions are preserved.
-        Missing manufacturer information is filled from your reference
-        database. Unmatched details remain blank for your review.
-      </p>
+      <label class="full">
+        Packing Type
+        <input id="mfgPacking" placeholder="Packed in ...">
+      </label>
+    </div>
 
-      <div class="table-wrap">
-        <table id="customsTable">
-          <thead>
-            <tr>
-              <th>Description of Items</th>
-              <th>End Use</th>
-              <th>Product Composition</th>
-              <th>Manufacture Details</th>
-              <th>Packing Type</th>
-              <th>Action</th>
-            </tr>
-          </thead>
+    <button id="saveMfgBtn">Save Manufacturer Details</button>
+    <button class="secondary" id="exportDbBtn">Export Manufacturer Database</button>
+    <input type="file" id="importDbFile" accept=".json,application/json">
 
-          <tbody id="customsTableBody">
-            <tr>
-              <td colspan="6">No descriptions generated yet.</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+    <div id="manufacturerList"></div>
+  </section>
 
-      <button
-        type="button"
-        id="downloadExcelBtn"
-        disabled
-      >
-        Download Excel (.xlsx)
-      </button>
+  <section class="card">
+    <h2>4. Generate Customs Descriptions</h2>
 
-      <p id="exportStatus" aria-live="polite"></p>
-    </section>
+    <button id="generateBtn">Generate / Match Descriptions</button>
 
-  </main>
+    <p class="note">
+      Invoice descriptions are preserved.
+      Matching reference information is filled automatically.
+      Missing manufacture details use the configured fallback address.
+    </p>
 
-  <footer>
-    Customs Clearance Description Generator |
-    Verify all information before customs submission.
-  </footer>
+    <div class="table-wrap">
+      <table id="customsTable">
+        <thead>
+          <tr>
+            <th>Description of Items</th>
+            <th>End Use</th>
+            <th>Product Composition</th>
+            <th>Manufacture Details</th>
+            <th>Packing Type</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+
+        <tbody id="customsTableBody">
+          <tr><td colspan="6">No descriptions generated yet.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <button id="downloadExcelBtn" disabled>Download Excel (.xlsx)</button>
+    <p id="exportStatus"></p>
+  </section>
+
+</main>
+
+<footer>
+  Customs Clearance Description Generator |
+  Verify all information before customs submission.
+</footer>
+
+<!-- Load libraries only once, before app.js -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="app.js"></script>
 
 </body>
 </html>
-```
