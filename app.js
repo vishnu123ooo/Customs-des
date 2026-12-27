@@ -938,3 +938,250 @@ async function loadReferenceWorkbookFromGitHub() {
     );
   }
 }
+
+
+// ============================================
+// GENERATE CUSTOMS DESCRIPTIONS
+// ============================================
+
+function generateDescriptions() {
+  if (!referenceReady && !manufacturers.length) {
+    alert(
+      "The GitHub reference database is still loading or could not be loaded. Please wait and refresh the page."
+    );
+    return;
+  }
+
+  if (!invoiceItems.length) {
+    alert("Please upload an invoice or add an item manually.");
+    return;
+  }
+
+  const uniqueItems = removeDuplicateItems(invoiceItems);
+
+  customsRows = uniqueItems.map(item => {
+    const match = findManufacturer(item.description);
+
+    const manufactureDetails = match
+      ? String(
+          match.address ||
+          [match.name].filter(Boolean).join(", ") ||
+          ""
+        ).trim()
+      : "";
+
+    return {
+      "Description of Items": item.description,
+
+      "End Use": match
+        ? match.endUse || ""
+        : "",
+
+      "Product Composition": match
+        ? match.composition || ""
+        : "",
+
+      "Manufacture Details":
+        manufactureDetails || DEFAULT_MANUFACTURE_DETAILS,
+
+      "Packing Type": PACKING_TEXT
+    };
+  });
+
+  renderCustoms();
+
+  if ($("downloadExcelBtn")) {
+    $("downloadExcelBtn").disabled = !customsRows.length;
+  }
+
+  if ($("exportStatus")) {
+    $("exportStatus").textContent =
+      uniqueItems.length +
+      " unique product description(s) generated. Standard packing type applied to all rows.";
+  }
+}
+
+// ============================================
+// DISPLAY CUSTOMS OUTPUT
+// ============================================
+
+function renderCustoms() {
+  const body = $("customsTableBody");
+
+  if (!body) return;
+
+  body.innerHTML = "";
+
+  const fields = [
+    "Description of Items",
+    "End Use",
+    "Product Composition",
+    "Manufacture Details",
+    "Packing Type"
+  ];
+
+  customsRows.forEach((record, index) => {
+    const row = document.createElement("tr");
+
+    fields.forEach(field => {
+      const td = document.createElement("td");
+      const textarea = document.createElement("textarea");
+
+      textarea.value = record[field] || "";
+
+      textarea.addEventListener("input", function () {
+        customsRows[index][field] = textarea.value;
+      });
+
+      td.appendChild(textarea);
+      row.appendChild(td);
+    });
+
+    const td = document.createElement("td");
+    const button = document.createElement("button");
+
+    button.type = "button";
+    button.textContent = "Remove";
+    button.className = "delete-btn";
+
+    button.addEventListener("click", function () {
+      customsRows.splice(index, 1);
+
+      renderCustoms();
+
+      $("downloadExcelBtn").disabled = !customsRows.length;
+    });
+
+    td.appendChild(button);
+    row.appendChild(td);
+
+    body.appendChild(row);
+  });
+}
+
+// ============================================
+// EXCEL EXPORT
+// ============================================
+
+function downloadExcel() {
+  if (!customsRows.length) {
+    alert("Generate customs descriptions first.");
+    return;
+  }
+
+  if (!window.XLSX) {
+    alert("Excel library not loaded. Check your internet connection.");
+    return;
+  }
+
+  const headers = [
+    "Description of Items",
+    "End Use",
+    "Product Composition",
+    "Manufacture Details",
+    "Packing Type"
+  ];
+
+  const sheet = XLSX.utils.json_to_sheet(customsRows, {
+    header: headers
+  });
+
+  sheet["!cols"] = [
+    { wch: 35 },
+    { wch: 30 },
+    { wch: 40 },
+    { wch: 55 },
+    { wch: 35 }
+  ];
+
+  const workbook = XLSX.utils.book_new();
+
+  XLSX.utils.book_append_sheet(
+    workbook,
+    sheet,
+    "Customs Descriptions"
+  );
+
+  XLSX.writeFile(
+    workbook,
+    "Customs_Clearance_Descriptions.xlsx"
+  );
+
+  if ($("exportStatus")) {
+    $("exportStatus").textContent =
+      "Excel file downloaded successfully.";
+  }
+}
+
+// ============================================
+// MANUFACTURER DATABASE IMPORT / EXPORT
+// ============================================
+
+function exportDatabase() {
+  const blob = new Blob(
+    [JSON.stringify(manufacturers, null, 2)],
+    { type: "application/json" }
+  );
+
+  downloadBlob(blob, "manufacturer-database.json");
+}
+
+async function importDatabase(event) {
+  const file = event.target.files[0];
+
+  if (!file) return;
+
+  try {
+    const records = JSON.parse(await file.text());
+
+    if (!Array.isArray(records)) {
+      throw new Error("Invalid database format.");
+    }
+
+    const validRecords = records.filter(record =>
+      record &&
+      Array.isArray(record.keywords) &&
+      typeof record.name === "string"
+    );
+
+    manufacturers = manufacturers.concat(validRecords);
+
+    saveDatabase();
+
+    alert(
+      validRecords.length +
+      " manufacturer record(s) imported successfully."
+    );
+
+  } catch (error) {
+    console.error(error);
+
+    alert("Invalid manufacturer database JSON file.");
+
+  } finally {
+    event.target.value = "";
+  }
+}
+
+// ============================================
+// DOWNLOAD FILE
+// ============================================
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+
+  const link = document.createElement("a");
+
+  link.href = url;
+  link.download = filename;
+
+  document.body.appendChild(link);
+
+  link.click();
+
+  link.remove();
+
+  setTimeout(function () {
+    URL.revokeObjectURL(url);
+  }, 1000);
+}
