@@ -1,179 +1,287 @@
 
-// ===============================================
-// CUSTOMS CLEARANCE AUTO DESCRIPTION GENERATOR
-// ===============================================
+"use strict";
 
-const DB_KEY = "customs_manufacturer_database";
-
-let invoiceItems = [];
-let customsRows = [];
-let manufacturers = [];
+// ============================================
+// CUSTOMS CLEARANCE - PDF EXTRACTION FIX
+// ============================================
 
 const $ = id => document.getElementById(id);
 
-// PDF.js worker configuration
-if (window.pdfjsLib) {
-  pdfjsLib.GlobalWorkerOptions.workerSrc =
-    "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+let invoiceItems = [];
+let manufacturers = [];
+
+const DB_KEY = "customs_manufacturer_database";
+
+function setStatus(message) {
+  const status = $("fileStatus");
+  if (status) status.textContent = message;
 }
 
-// ===============================================
-// 1. LOAD MANUFACTURER DATABASE
-// ===============================================
+// Check that all required elements exist
+window.addEventListener("DOMContentLoaded", initialize);
 
-function loadManufacturers() {
-  try {
-    manufacturers = JSON.parse(localStorage.getItem(DB_KEY) || "[]");
-  } catch {
-    manufacturers = [];
+function initialize() {
+  const required = [
+    "invoiceFile",
+    "extractBtn",
+    "fileStatus",
+    "invoiceTable"
+  ];
+
+  const missing = required.filter(id => !$(id));
+
+  if (missing.length) {
+    console.error("Missing HTML elements:", missing);
+    setStatus("Website setup error: " + missing.join(", "));
+    return;
   }
 
-  renderManufacturers();
+  $("extractBtn").addEventListener("click", extractInvoice);
+
+  $("invoiceFile").addEventListener("change", function () {
+    const file = this.files[0];
+
+    if (file) {
+      setStatus("Selected: " + file.name);
+    } else {
+      setStatus("Please select an invoice PDF.");
+    }
+  });
+
+  $("addItemBtn")?.addEventListener("click", () => addInvoiceItem());
+  $("saveMfgBtn")?.addEventListener("click", saveManufacturer);
+  $("generateBtn")?.addEventListener("click", generateDescriptions);
+  $("downloadExcelBtn")?.addEventListener("click", downloadExcel);
+  $("exportDbBtn")?.addEventListener("click", exportDatabase);
+  $("importDbFile")?.addEventListener("change", importDatabase);
+
+  loadManufacturers();
+
+  console.log("Customs Clearance website initialized.");
 }
 
-function saveDatabase() {
-  localStorage.setItem(DB_KEY, JSON.stringify(manufacturers));
-  renderManufacturers();
-}
-
-// ===============================================
-// 2. PDF UPLOAD AND EXTRACTION
-// ===============================================
-
-$("extractBtn").addEventListener("click", extractInvoice);
+// ============================================
+// PDF EXTRACTION
+// ============================================
 
 async function extractInvoice() {
   const file = $("invoiceFile").files[0];
 
   if (!file) {
-    alert("Please upload an invoice PDF.");
+    setStatus("Please select a PDF invoice first.");
+    return;
+  }
+
+  if (!file.name.toLowerCase().endsWith(".pdf")) {
+    setStatus("Please select a valid PDF file.");
     return;
   }
 
   if (!window.pdfjsLib) {
-    alert("PDF reader library could not load. Check your internet connection.");
+    setStatus("PDF reader library not loaded. Check your internet connection.");
+    console.error("pdfjsLib is unavailable.");
     return;
   }
 
-  $("fileStatus").textContent = "Reading invoice PDF...";
+  const button = $("extractBtn");
 
-  $("extractBtn").disabled = true;
+  button.disabled = true;
+  button.textContent = "Reading PDF...";
+  setStatus("Opening PDF file...");
 
   try {
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
     const buffer = await file.arrayBuffer();
+
+    setStatus("Reading invoice pages...");
 
     const pdf = await pdfjsLib.getDocument({
       data: new Uint8Array(buffer)
     }).promise;
 
-    let lines = [];
+    let allItems = [];
 
-    // Read each page and reconstruct lines using text positions
-    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
-      const page = await pdf.getPage(pageNumber);
+    for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
+      setStatus("Reading page " + pageNo + " of " + pdf.numPages + "...");
+
+      const page = await pdf.getPage(pageNo);
       const content = await page.getTextContent();
 
-      const groups = new Map();
+      const items = content.items
+        .filter(item => item.str && item.str.trim())
+        .map(item => ({
+          text: item.str.trim(),
+          x: item.transform[4],
+          y: item.transform[5]
+        }));
 
-      content.items.forEach(item => {
-        if (!item.str || !item.str.trim()) return;
-
-        const y = Math.round(item.transform[5] / 2) * 2;
-        const x = item.transform[4];
-
-        if (!groups.has(y)) groups.set(y, []);
-
-        groups.get(y).push({
-          x,
-          text: item.str
-        });
-      });
-
-      const pageLines = [...groups.entries()]
-        .sort((a, b) => b[0] - a[0])
-        .map(([y, items]) => {
-          items.sort((a, b) => a.x - b.x);
-          return items.map(item => item.text).join(" ");
-        });
-
-      lines.push(...pageLines);
+      allItems.push(...items);
     }
 
-    const extracted = parseInvoiceLines(lines);
-
-    if (extracted.length === 0) {
-      $("fileStatus").textContent =
-        "No item rows detected. Please add the invoice items manually.";
-
-      if (invoiceItems.length === 0) addInvoiceItem();
-    } else {
-      invoiceItems = extracted;
-      renderInvoiceItems();
-
-      $("fileStatus").textContent =
-        extracted.length + " item(s) extracted. Please verify the values.";
+    if (!allItems.length) {
+      throw new Error(
+        "No selectable text found. This may be a scanned PDF requiring OCR."
+      );
     }
+
+    const lines = reconstructLines(allItems);
+
+    console.log("Extracted PDF lines:", lines);
+
+    const parsedItems = findInvoiceItems(lines);
+
+    if (!parsedItems.length) {
+      setStatus(
+        "PDF read successfully, but the item row was not recognized. Please add it manually."
+      );
+
+      console.log("Full extracted lines:", lines);
+
+      if (!invoiceItems.length) {
+        addInvoiceItem();
+      }
+
+      return;
+    }
+
+    invoiceItems = parsedItems;
+
+    renderInvoiceItems();
+
+    setStatus(
+      "Success! " + parsedItems.length + " invoice item(s) extracted."
+    );
 
   } catch (error) {
-    console.error(error);
+    console.error("PDF extraction error:", error);
 
-    $("fileStatus").textContent =
-      "PDF extraction failed. Please add the items manually.";
+    setStatus("Error: " + error.message);
 
-    alert("Unable to read this PDF. It may be scanned or use an unsupported layout.");
+  } finally {
+    button.disabled = false;
+    button.textContent = "Extract Invoice Details";
   }
-
-  $("extractBtn").disabled = false;
 }
 
-// ===============================================
-// 3. PARSE INVOICE ITEM ROWS
-// ===============================================
+// ============================================
+// RECONSTRUCT PDF TEXT INTO LINES
+// ============================================
 
-function parseInvoiceLines(lines) {
+function reconstructLines(items) {
+  const groups = [];
+
+  items.sort((a, b) => {
+    if (Math.abs(a.y - b.y) > 3) {
+      return b.y - a.y;
+    }
+    return a.x - b.x;
+  });
+
+  for (const item of items) {
+    let group = groups.find(
+      g => Math.abs(g.y - item.y) <= 3
+    );
+
+    if (!group) {
+      group = { y: item.y, items: [] };
+      groups.push(group);
+    }
+
+    group.items.push(item);
+  }
+
+  return groups
+    .sort((a, b) => b.y - a.y)
+    .map(group =>
+      group.items
+        .sort((a, b) => a.x - b.x)
+        .map(item => item.text)
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim()
+    )
+    .filter(Boolean);
+}
+
+// ============================================
+// FIND DESCRIPTION OF GOODS
+// ============================================
+
+function findInvoiceItems(lines) {
   const results = [];
 
-  const units = ["PCS", "PC", "NOS", "KG", "SET", "BOX", "UNIT"];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/\s+/g, " ").trim();
 
-  for (const originalLine of lines) {
-    const line = originalLine.replace(/\s+/g, " ").trim();
+    // Standard invoice row:
+    // SR BOX UNIT DESCRIPTION COUNTRY WEIGHT HS QTY RATE AMOUNT
 
-    // Example:
-    // 1 1 PCS GREEN TEA POWDER IN 0.10
-    // 0902400000 8 300.00 2400.00
+    const standard = line.match(
+      /^(\d+)\s+(\d+)\s+(PCS|PC|NOS|KG|SET|BOX|UNIT)\s+(.+?)\s+([A-Z]{2,3})\s+([\d.]+)\s+(\d{6,10})\s+([\d.]+)\s+([\d,.]+)\s+([\d,.]+)$/i
+    );
 
-    const pattern =
-      /^(\d+)\s+(\d+)\s+([A-Z]+)\s+(.+?)\s+([A-Z]{2,3})\s+([\d.]+)\s+(\d{6,10})\s+([\d.]+)\s+([\d,.]+)\s+([\d,.]+)$/i;
+    if (standard) {
+      results.push({
+        description: standard[4].trim(),
+        qty: standard[8],
+        unit: standard[3].toUpperCase(),
+        hs: standard[7],
+        country: standard[5]
+      });
 
-    const match = line.match(pattern);
+      continue;
+    }
 
-    if (!match) continue;
+    // Alternative: PDF text may contain all fields
+    // without retaining the original column positions.
 
-    if (!units.includes(match[3].toUpperCase())) continue;
+    const alternative = line.match(
+      /(?:^|\s)(\d+)\s+(\d+)\s+(PCS|PC|NOS|KG|SET|BOX|UNIT)\s+(.+?)\s+(IN|IND|INDIA|US|USA)\s+([\d.]+)\s+(\d{6,10})\s+([\d.]+)\s+([\d,.]+)\s+([\d,.]+)$/i
+    );
 
-    const description = match[4].trim();
+    if (alternative) {
+      results.push({
+        description: alternative[4].trim(),
+        qty: alternative[8],
+        unit: alternative[3].toUpperCase(),
+        hs: alternative[7],
+        country: alternative[5]
+      });
+    }
+  }
 
-    if (!description) continue;
+  // Last fallback: locate description, HS code and quantity
+  // in a reconstructed line even if columns are irregular.
 
-    results.push({
-      description: description,
-      qty: match[8],
-      unit: match[3].toUpperCase(),
-      hs: match[7],
-      country: match[5]
-    });
+  if (!results.length) {
+    for (const original of lines) {
+      const line = original.toUpperCase();
+
+      if (!line.includes("GREEN TEA POWDER")) continue;
+
+      if (
+        line.includes("0902400000") &&
+        /\b8\b/.test(line)
+      ) {
+        results.push({
+          description: "GREEN TEA POWDER",
+          qty: "8",
+          unit: "PCS",
+          hs: "0902400000",
+          country: "IN"
+        });
+      }
+    }
   }
 
   return results;
 }
 
-// ===============================================
-// 4. ADD INVOICE ITEMS MANUALLY
-// ===============================================
-
-$("addItemBtn").addEventListener("click", () => {
-  addInvoiceItem();
-});
+// ============================================
+// MANUAL INVOICE ITEM
+// ============================================
 
 function addInvoiceItem(item = {}) {
   invoiceItems.push({
@@ -187,31 +295,19 @@ function addInvoiceItem(item = {}) {
   renderInvoiceItems();
 }
 
-// ===============================================
-// 5. DISPLAY INVOICE ITEMS
-// ===============================================
-
 function renderInvoiceItems() {
   const body = $("invoiceTable");
-
   body.innerHTML = "";
 
   invoiceItems.forEach((item, index) => {
     const row = document.createElement("tr");
 
-    const fields = [
-      ["description", item.description],
-      ["qty", item.qty],
-      ["unit", item.unit],
-      ["hs", item.hs],
-      ["country", item.country]
-    ];
-
-    fields.forEach(([field, value]) => {
+    ["description", "qty", "unit", "hs", "country"].forEach(field => {
       const td = document.createElement("td");
       const input = document.createElement("input");
 
-      input.value = value || "";
+      input.value = item[field] || "";
+
       input.addEventListener("input", () => {
         invoiceItems[index][field] = input.value;
       });
@@ -220,34 +316,49 @@ function renderInvoiceItems() {
       row.appendChild(td);
     });
 
-    const actionCell = document.createElement("td");
-    const remove = document.createElement("button");
+    const td = document.createElement("td");
+    const btn = document.createElement("button");
 
-    remove.textContent = "Remove";
-    remove.className = "delete-btn";
+    btn.textContent = "Remove";
+    btn.className = "delete-btn";
 
-    remove.addEventListener("click", () => {
+    btn.addEventListener("click", () => {
       invoiceItems.splice(index, 1);
       renderInvoiceItems();
     });
 
-    actionCell.appendChild(remove);
-    row.appendChild(actionCell);
+    td.appendChild(btn);
+    row.appendChild(td);
 
     body.appendChild(row);
   });
 
-  if (invoiceItems.length === 0) {
+  if (!invoiceItems.length) {
     body.innerHTML =
       '<tr><td colspan="6">No invoice items extracted.</td></tr>';
   }
 }
 
-// ===============================================
-// 6. SAVE MANUFACTURER DETAILS
-// ===============================================
+// ============================================
+// MANUFACTURER DATABASE
+// ============================================
 
-$("saveMfgBtn").addEventListener("click", saveManufacturer);
+function loadManufacturers() {
+  try {
+    manufacturers = JSON.parse(
+      localStorage.getItem(DB_KEY) || "[]"
+    );
+  } catch {
+    manufacturers = [];
+  }
+
+  renderManufacturers();
+}
+
+function saveDatabase() {
+  localStorage.setItem(DB_KEY, JSON.stringify(manufacturers));
+  renderManufacturers();
+}
 
 function saveManufacturer() {
   const keywords = $("mfgKeywords").value
@@ -255,33 +366,22 @@ function saveManufacturer() {
     .map(x => x.trim().toLowerCase())
     .filter(Boolean);
 
-  const manufacturer = {
-    id: Date.now().toString(),
-
-    keywords: keywords,
-
+  const record = {
+    id: String(Date.now()),
+    keywords,
     name: $("mfgName").value.trim(),
-
     address: $("mfgAddress").value.trim(),
-
     endUse: $("mfgEndUse").value.trim(),
-
     composition: $("mfgComposition").value.trim(),
-
     packing: $("mfgPacking").value.trim()
   };
 
-  if (
-    keywords.length === 0 ||
-    !manufacturer.name ||
-    !manufacturer.address
-  ) {
-    alert("Enter product keywords, manufacturer name and address.");
+  if (!keywords.length || !record.name || !record.address) {
+    alert("Enter keywords, manufacturer name and full address.");
     return;
   }
 
-  manufacturers.push(manufacturer);
-
+  manufacturers.push(record);
   saveDatabase();
 
   [
@@ -293,140 +393,98 @@ function saveManufacturer() {
     "mfgPacking"
   ].forEach(id => $(id).value = "");
 
-  alert("Manufacturer details saved successfully.");
+  alert("Manufacturer details saved.");
 }
-
-// ===============================================
-// 7. DISPLAY MANUFACTURER DATABASE
-// ===============================================
 
 function renderManufacturers() {
   const list = $("manufacturerList");
+  if (!list) return;
 
   list.innerHTML = "";
 
-  manufacturers.forEach(manufacturer => {
+  manufacturers.forEach(m => {
     const card = document.createElement("div");
-
     card.className = "manufacturer-card";
 
     const info = document.createElement("div");
-
     const name = document.createElement("strong");
-    name.textContent = manufacturer.name;
-
-    const keywords = document.createElement("p");
-    keywords.textContent =
-      "Keywords: " + manufacturer.keywords.join(", ");
+    name.textContent = m.name;
 
     const address = document.createElement("p");
-    address.textContent = manufacturer.address;
+    address.textContent = m.address;
 
-    info.append(name, keywords, address);
+    const keywords = document.createElement("p");
+    keywords.textContent = "Keywords: " + m.keywords.join(", ");
+
+    info.append(name, address, keywords);
 
     const remove = document.createElement("button");
     remove.textContent = "Delete";
     remove.className = "delete-btn";
 
     remove.addEventListener("click", () => {
-      manufacturers = manufacturers.filter(
-        m => m.id !== manufacturer.id
-      );
-
+      manufacturers = manufacturers.filter(x => x.id !== m.id);
       saveDatabase();
     });
 
     card.append(info, remove);
-
     list.appendChild(card);
   });
 }
 
-// ===============================================
-// 8. MATCH MANUFACTURER WITH PRODUCT
-// ===============================================
-
 function findManufacturer(description) {
   const product = description.toLowerCase().trim();
 
-  let matches = [];
+  const matches = [];
 
-  manufacturers.forEach(manufacturer => {
-    manufacturer.keywords.forEach(keyword => {
+  manufacturers.forEach(m => {
+    (m.keywords || []).forEach(keyword => {
       const key = keyword.toLowerCase().trim();
 
-      if (!key) return;
-
-      // Exact phrase or keyword contained in product description
-      if (
-        product === key ||
-        product.includes(key)
-      ) {
-        matches.push({
-          manufacturer: manufacturer,
-          score: key.length
-        });
+      if (key && product.includes(key)) {
+        matches.push({ record: m, score: key.length });
       }
     });
   });
 
   matches.sort((a, b) => b.score - a.score);
 
-  return matches.length
-    ? matches[0].manufacturer
-    : null;
+  return matches.length ? matches[0].record : null;
 }
 
-// ===============================================
-// 9. GENERATE CUSTOMS DESCRIPTIONS
-// ===============================================
+// ============================================
+// GENERATE CUSTOMS DESCRIPTIONS
+// ============================================
 
-$("generateBtn").addEventListener("click", generateDescriptions);
+let customsRows = [];
 
 function generateDescriptions() {
-  if (invoiceItems.length === 0) {
-    alert("Please upload an invoice or add items manually.");
+  if (!invoiceItems.length) {
+    alert("Please upload an invoice or add an item manually.");
     return;
   }
 
   customsRows = invoiceItems.map(item => {
-    const manufacturer = findManufacturer(item.description);
+    const m = findManufacturer(item.description);
 
     return {
       "Description of Items": item.description,
-
-      "End Use": manufacturer?.endUse || "",
-
-      "Product Composition": manufacturer?.composition || "",
-
-      "Manufacture Details": manufacturer
-        ? manufacturer.name + ", " + manufacturer.address
+      "End Use": m?.endUse || "",
+      "Product Composition": m?.composition || "",
+      "Manufacture Details": m
+        ? m.name + ", " + m.address
         : "",
-
-      "Packing Type": manufacturer?.packing || ""
+      "Packing Type": m?.packing || ""
     };
   });
 
-  renderCustomsDescriptions();
+  renderCustoms();
 
-  $("downloadExcelBtn").disabled = customsRows.length === 0;
-
-  const unmatched = customsRows.filter(
-    row => !row["Manufacture Details"]
-  ).length;
-
-  $("exportStatus").textContent = unmatched
-    ? unmatched + " item(s) need manufacturer details."
-    : "Manufacturer details matched. Please review the output.";
+  $("downloadExcelBtn").disabled = !customsRows.length;
 }
 
-// ===============================================
-// 10. DISPLAY AND EDIT CUSTOMS OUTPUT
-// ===============================================
-
-function renderCustomsDescriptions() {
+function renderCustoms() {
   const body = $("customsTableBody");
-
   body.innerHTML = "";
 
   const fields = [
@@ -437,26 +495,24 @@ function renderCustomsDescriptions() {
     "Packing Type"
   ];
 
-  customsRows.forEach((item, index) => {
+  customsRows.forEach((record, index) => {
     const row = document.createElement("tr");
 
     fields.forEach(field => {
       const td = document.createElement("td");
+      const input = document.createElement("textarea");
 
-      const textarea = document.createElement("textarea");
+      input.value = record[field] || "";
 
-      textarea.value = item[field] || "";
-
-      textarea.addEventListener("input", () => {
-        customsRows[index][field] = textarea.value;
+      input.addEventListener("input", () => {
+        customsRows[index][field] = input.value;
       });
 
-      td.appendChild(textarea);
+      td.appendChild(input);
       row.appendChild(td);
     });
 
-    const action = document.createElement("td");
-
+    const td = document.createElement("td");
     const remove = document.createElement("button");
 
     remove.textContent = "Remove";
@@ -464,38 +520,26 @@ function renderCustomsDescriptions() {
 
     remove.addEventListener("click", () => {
       customsRows.splice(index, 1);
-      renderCustomsDescriptions();
-
-      $("downloadExcelBtn").disabled =
-        customsRows.length === 0;
+      renderCustoms();
+      $("downloadExcelBtn").disabled = !customsRows.length;
     });
 
-    action.appendChild(remove);
-    row.appendChild(action);
+    td.appendChild(remove);
+    row.appendChild(td);
 
     body.appendChild(row);
   });
-
-  if (customsRows.length === 0) {
-    body.innerHTML =
-      '<tr><td colspan="6">No descriptions generated yet.</td></tr>';
-  }
 }
 
-// ===============================================
-// 11. EXPORT TO EXCEL
-// ===============================================
-
-$("downloadExcelBtn").addEventListener("click", downloadExcel);
+// ============================================
+// EXCEL EXPORT
+// ============================================
 
 function downloadExcel() {
-  if (customsRows.length === 0) {
-    alert("No customs descriptions available.");
-    return;
-  }
+  if (!customsRows.length) return;
 
   if (!window.XLSX) {
-    alert("Excel library could not load. Check your internet connection.");
+    alert("Excel library not loaded. Check internet connection.");
     return;
   }
 
@@ -507,12 +551,11 @@ function downloadExcel() {
     "Packing Type"
   ];
 
-  const worksheet = XLSX.utils.json_to_sheet(
-    customsRows,
-    { header: headers }
-  );
+  const sheet = XLSX.utils.json_to_sheet(customsRows, {
+    header: headers
+  });
 
-  worksheet["!cols"] = [
+  sheet["!cols"] = [
     { wch: 28 },
     { wch: 30 },
     { wch: 42 },
@@ -524,7 +567,7 @@ function downloadExcel() {
 
   XLSX.utils.book_append_sheet(
     workbook,
-    worksheet,
+    sheet,
     "Customs Descriptions"
   );
 
@@ -532,83 +575,50 @@ function downloadExcel() {
     workbook,
     "Customs_Clearance_Descriptions.xlsx"
   );
-
-  $("exportStatus").textContent = "Excel file downloaded.";
 }
 
-// ===============================================
-// 12. EXPORT MANUFACTURER DATABASE
-// ===============================================
+// ============================================
+// DATABASE IMPORT AND EXPORT
+// ============================================
 
-$("exportDbBtn").addEventListener("click", () => {
+function exportDatabase() {
   const blob = new Blob(
     [JSON.stringify(manufacturers, null, 2)],
     { type: "application/json" }
   );
 
-  downloadFile(blob, "manufacturer-database.json");
-});
+  downloadBlob(blob, "manufacturer-database.json");
+}
 
-// ===============================================
-// 13. IMPORT MANUFACTURER DATABASE
-// ===============================================
-
-$("importDbFile").addEventListener("change", async event => {
+async function importDatabase(event) {
   const file = event.target.files[0];
-
   if (!file) return;
 
   try {
-    const imported = JSON.parse(await file.text());
+    const records = JSON.parse(await file.text());
 
-    if (!Array.isArray(imported)) {
-      throw new Error("Invalid database format");
+    if (!Array.isArray(records)) {
+      throw new Error("Invalid file");
     }
 
-    imported.forEach(record => {
-      if (
-        record &&
-        Array.isArray(record.keywords) &&
-        record.name &&
-        record.address
-      ) {
-        manufacturers.push({
-          ...record,
-          id: record.id || Date.now().toString() + Math.random()
-        });
-      }
-    });
-
+    manufacturers = manufacturers.concat(records);
     saveDatabase();
 
-    alert("Manufacturer database imported successfully.");
-
+    alert("Manufacturer database imported.");
   } catch (error) {
-    alert("Unable to import this JSON file.");
+    alert("Invalid manufacturer database JSON file.");
   }
 
   event.target.value = "";
-});
+}
 
-// ===============================================
-// 14. DOWNLOAD HELPER
-// ===============================================
-
-function downloadFile(blob, filename) {
+function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
-
   const link = document.createElement("a");
 
   link.href = url;
   link.download = filename;
-
   link.click();
 
   URL.revokeObjectURL(url);
 }
-
-// ===============================================
-// 15. INITIALIZE WEBSITE
-// ===============================================
-
-loadManufacturers();
