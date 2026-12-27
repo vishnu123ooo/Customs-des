@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="ICL portal login UI demo">
+  <title>ICL International — Login Demo</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="page">
+    <section class="login-card" aria-labelledby="heading">
+      <div class="brand">
+        <div class="brand-mark">ICL</div>
+        <div><div class="brand-name">ICL INTERNATIONAL</div><div class="brand-sub">CLOUD PORTAL</div></div>
+      </div>
+      <div class="welcome">
+        <p class="eyebrow">SECURE ACCESS</p>
+        <h1 id="heading">Welcome back</h1>
+        <p class="muted">Sign in to continue to your account.</p>
+      </div>
+
+      <div class="tabs" role="tablist" aria-label="Login method">
+        <button class="tab active" id="passwordTab" role="tab" aria-selected="true">Password login</button>
+        <button class="tab" id="otpTab" role="tab" aria-selected="false">Login with OTP</button>
+      </div>
+
+      <form id="passwordForm" class="login-form">
+        <label for="username">Username</label>
+        <input id="username" name="username" autocomplete="username" placeholder="Enter your username" required>
+        <div class="label-row"><label for="password">Password</label><button type="button" class="text-button" id="forgotLink">Forgot password?</button></div>
+        <div class="password-wrap">
+          <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required>
+          <button type="button" class="show-password" id="togglePassword" aria-label="Show password">Show</button>
+        </div>
+        <label class="check"><input type="checkbox" id="remember"> <span>Remember me</span></label>
+        <button class="primary" type="submit">Sign in <span>→</span></button>
+      </form>
+
+      <form id="otpForm" class="login-form hidden">
+        <label for="contact">Registered mobile number or email</label>
+        <input id="contact" placeholder="Enter mobile number or email" required>
+        <label for="otpChannel">Send OTP through</label>
+        <select id="otpChannel"><option>SMS</option><option>WhatsApp</option><option>Email</option></select>
+        <button class="primary" type="button" id="sendOtp">Send OTP <span>→</span></button>
+        <div id="otpEntry" class="hidden">
+          <label for="otpCode">One-time password</label>
+          <input id="otpCode" inputmode="numeric" maxlength="6" placeholder="Enter demo OTP">
+          <button class="primary" type="submit">Verify OTP <span>→</span></button>
+        </div>
+      </form>
+
+      <form id="resetForm" class="login-form hidden">
+        <p class="muted small">Password reset is a visual demo only. No message will be sent.</p>
+        <label for="resetContact">Registered email or mobile</label>
+        <input id="resetContact" placeholder="Enter registered email or mobile" required>
+        <button class="primary" type="submit">Continue <span>→</span></button>
+        <button class="text-button back-link" type="button" id="backToLogin">Back to login</button>
+      </form>
+
+      <div class="notice" id="notice" role="status" aria-live="polite">Demo portal — no real authentication or data submission.</div>
+      <div class="device">
+        <span class="device-icon">⌁</span>
+        <div><strong>New device?</strong><br><span>Device registration and administrator approval</span></div>
+        <button type="button" id="deviceInfo">Learn more</button>
+      </div>
+      <footer>© <span id="year"></span> ICL International · Demo interface</footer>
+    </section>
+    <p class="outside-note">This is an independent demonstration template, not the official ICL website.</p>
+  </main>
+  <script src="script.js"></script>
+</body>
+</html>
