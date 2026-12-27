@@ -1,84 +1,159 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Customs Clearance Description Generator</title>
+  <title>Customs Clearance Auto Description Generator</title>
+
   <link rel="stylesheet" href="style.css">
+
+  <!-- PDF reader -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+
+  <!-- Excel export -->
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 </head>
+
 <body>
-  <header class="topbar">
-    <div class="brand-mark">CC</div>
-    <div><strong>Customs Clearance</strong><span>Description Generator</span></div>
-    <span class="top-tag">INVOICE TO EXCEL</span>
-  </header>
 
-  <main class="container">
-    <section class="intro">
-      <p class="eyebrow">DOCUMENT AUTOMATION</p>
-      <h1>Generate customs descriptions<br><em>from your invoice PDF.</em></h1>
-      <p class="lead">Upload a commercial invoice, review the extracted details, add missing manufacturer information, and export your five-column customs description sheet to Excel.</p>
-    </section>
+<header class="header">
+  <h1>Customs Clearance Auto Description Generator</h1>
+  <p>Invoice PDF to Customs Description Excel</p>
+</header>
 
-    <section class="panel upload-panel">
-      <div class="section-heading"><div><span class="step">01</span><h2>Upload commercial invoice</h2></div><span class="muted">PDF only</span></div>
-      <label class="dropzone" for="pdfFile" id="dropzone">
-        <div class="upload-icon">↑</div>
-        <strong>Choose a PDF invoice</strong>
-        <span>or drag and drop it here</span>
-        <small>Text-based PDFs are supported in this demo. Scanned PDFs may need OCR.</small>
-        <input type="file" id="pdfFile" accept="application/pdf,.pdf">
+<main class="container">
+
+  <section class="card">
+    <h2>1. Upload Invoice PDF</h2>
+
+    <input type="file" id="invoiceFile" accept=".pdf,application/pdf">
+
+    <button id="extractBtn">Extract Invoice Details</button>
+
+    <p id="fileStatus">Please upload your commercial invoice.</p>
+  </section>
+
+  <section class="card">
+    <h2>2. Extracted Invoice Items</h2>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Description of Goods</th>
+            <th>Quantity</th>
+            <th>Unit</th>
+            <th>HS Code</th>
+            <th>Country</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody id="invoiceTable">
+          <tr><td colspan="6">No invoice items extracted.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <button class="secondary" id="addItemBtn">+ Add Item Manually</button>
+
+    <p class="note">
+      Invoice DESCRIPTION OF GOODS will be copied exactly into
+      customs Description of Items.
+    </p>
+  </section>
+
+  <section class="card">
+    <h2>3. Manufacturer Reference Database</h2>
+
+    <p>
+      Add manufacturer information once. The website will reuse
+      matching information for future invoices in this browser.
+    </p>
+
+    <div class="form-grid">
+      <label>
+        Product Keywords
+        <input id="mfgKeywords" placeholder="Green Tea Powder, Tea Powder">
       </label>
-      <div id="fileStatus" class="status" aria-live="polite">No invoice uploaded yet.</div>
-      <div class="extract-actions">
-        <button id="extractBtn" class="btn btn-primary" disabled>Extract invoice text</button>
-        <button id="clearBtn" class="btn btn-light" type="button">Clear</button>
-      </div>
-      <details class="text-preview">
-        <summary>View extracted invoice text</summary>
-        <pre id="rawText">Extracted text will appear here after upload.</pre>
-      </details>
-    </section>
 
-    <section class="panel">
-      <div class="section-heading"><div><span class="step">02</span><h2>Manufacturer details</h2></div><span class="muted">Used when invoice details are missing</span></div>
-      <div class="form-grid">
-        <label>Manufacturer name<input id="manufacturer" placeholder="e.g. Jivraj Tea Ltd"></label>
-        <label class="wide">Manufacturer address<textarea id="manufacturerAddress" rows="2" placeholder="Enter full manufacturer address"></textarea></label>
-      </div>
-      <p class="hint">If the invoice contains manufacturer details, review and use them. These fields are a fallback when details are absent or incomplete.</p>
-    </section>
+      <label>
+        Manufacturer Name
+        <input id="mfgName" placeholder="Manufacturer name">
+      </label>
 
-    <section class="panel">
-      <div class="section-heading"><div><span class="step">03</span><h2>Customs description details</h2></div><button id="addRowBtn" class="btn btn-light btn-small" type="button">＋ Add item</button></div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Description of Items</th><th>End Use</th><th>Product Composition</th><th>Manufacture Details</th><th>Packing Type</th><th></th></tr></thead>
-          <tbody id="itemsBody"></tbody>
-        </table>
-      </div>
-      <p class="hint">Review and correct every field before exporting. The generator does not determine tariff classification, HS codes, origin, or regulatory compliance.</p>
-      <div class="bottom-actions">
-        <button id="addRowBtnBottom" class="btn btn-light" type="button">＋ Add another item</button>
-        <button id="exportBtn" class="btn btn-primary">↓ Download Excel (.xlsx)</button>
-      </div>
-      <div id="exportStatus" class="status" aria-live="polite"></div>
-    </section>
+      <label class="full">
+        Manufacturer Full Address
+        <textarea id="mfgAddress" placeholder="Complete manufacturer address"></textarea>
+      </label>
 
-    <footer>Private demo: PDF text is processed in your browser. No invoice is uploaded to a server by this static website.</footer>
-  </main>
-  <template id="rowTemplate">
-    <tr>
-      <td><textarea data-field="description" placeholder="e.g. Tea Powder"></textarea></td>
-      <td><textarea data-field="endUse" placeholder="e.g. Used for drinking tea"></textarea></td>
-      <td><textarea data-field="composition" placeholder="e.g. Made from tea leaves"></textarea></td>
-      <td><textarea data-field="manufacturer" placeholder="Manufacturer name and full address"></textarea></td>
-      <td><textarea data-field="packing" placeholder="e.g. Carton box with bubble wrap cover"></textarea></td>
-      <td><button class="remove-row" type="button" title="Remove item" aria-label="Remove item">×</button></td>
-    </tr>
-  </template>
-  <script src="script.js"></script>
+      <label>
+        End Use
+        <input id="mfgEndUse" placeholder="Used for ...">
+      </label>
+
+      <label>
+        Product Composition
+        <input id="mfgComposition" placeholder="Made from ...">
+      </label>
+
+      <label class="full">
+        Packing Type
+        <input id="mfgPacking" placeholder="Packed in ...">
+      </label>
+    </div>
+
+    <button id="saveMfgBtn">Save Manufacturer Details</button>
+
+    <button class="secondary" id="exportDbBtn">Export Manufacturer Database</button>
+
+    <input type="file" id="importDbFile" accept=".json,application/json">
+
+    <div id="manufacturerList"></div>
+  </section>
+
+  <section class="card">
+    <h2>4. Generate Customs Descriptions</h2>
+
+    <button id="generateBtn">Generate / Match Descriptions</button>
+
+    <p class="note">
+      Existing invoice item descriptions are preserved.
+      Missing manufacturer information is filled from your reference database.
+      Unmatched details remain blank for your review.
+    </p>
+
+    <div class="table-wrap">
+      <table id="customsTable">
+        <thead>
+          <tr>
+            <th>Description of Items</th>
+            <th>End Use</th>
+            <th>Product Composition</th>
+            <th>Manufacture Details</th>
+            <th>Packing Type</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+
+        <tbody id="customsTableBody">
+          <tr><td colspan="6">No descriptions generated yet.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <button id="downloadExcelBtn" disabled>Download Excel (.xlsx)</button>
+
+    <p id="exportStatus"></p>
+  </section>
+
+</main>
+
+<footer>
+  Customs Clearance Description Generator | Verify all information before customs submission.
+</footer>
+
+<script src="app.js"></script>
+
 </body>
 </html>
