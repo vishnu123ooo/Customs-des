@@ -101,6 +101,31 @@ if (document.readyState === "loading") {
   initialize();
 }
 
+
+
+"use strict";
+
+// ============================================
+// REFERENCE WORKBOOK LOCATION
+// ============================================
+
+const REFERENCE_FILE = "./reference.xlsx";
+
+// ============================================
+// CUSTOMS CLEARANCE AUTO DESCRIPTION GENERATOR
+// ============================================
+
+const $ = id => document.getElementById(id);
+
+const DB_KEY = "customs_manufacturer_database";
+const PDF_VERSION = "3.11.174";
+
+const PACKING_TEXT =
+  "All the materials are packed in a carton box with bubbled wrap cover";
+
+const DEFAULT_MANUFACTURE_DETAILS =
+  "DMart - Hyderguda, Sudheer Tapani Towers, Hyderguda-Basheerbagh Rd, Old MLA Quarters, King Koti, Himayatnagar, Hyderguda, Hyderabad, Telangana 500029";
+
 // ============================================
 // PDF EXTRACTION
 // ============================================
