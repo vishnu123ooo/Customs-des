@@ -127,6 +127,8 @@ async function extractInvoice(file) {
           text: item.str.trim(),
           x: item.transform[4],
           y: item.transform[5],
+          width: item.width || 0,
+          height: item.height || 0,
           page: pageNo
         });
       }
@@ -139,16 +141,17 @@ async function extractInvoice(file) {
     );
   }
 
-  // First try extracting product and manufacturer columns
-  // from the same invoice row.
+  // First attempt: extract product and manufacturer
+  // from their respective invoice columns.
   let results = extractRowsWithManufacturerColumn(allItems);
 
-  // Fallback for other invoice formats.
+  // Second attempt: extract products from reconstructed text.
   if (!results.length) {
     const lines = reconstructLines(allItems);
     results = extractRowsByText(lines);
   }
 
+  // Third attempt: positional extraction.
   if (!results.length) {
     results = extractRowsByPosition(allItems);
   }
@@ -177,197 +180,56 @@ async function extractInvoice(file) {
 }
 
 // ============================================
+// NORMALIZE TEXT FOR HEADING DETECTION
+// ============================================
+
+function normalizeHeading(value) {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function isCountryHeading(value) {
+  const text = normalizeHeading(value);
+
+  return (
+    text === "country" ||
+    text === "countryoforigin" ||
+    text === "origin"
+  );
+}
+
+function isDescriptionHeading(value) {
+  const text = normalizeHeading(value);
+
+  return (
+    text.includes("descriptionofgoods") ||
+    text.includes("descriptionofitems") ||
+    text === "description" ||
+    text === "goodsdescription" ||
+    text === "itemdescription"
+  );
+}
+
+function isManufacturerHeading(value) {
+  const text = normalizeHeading(value);
+
+  return (
+    text.includes("manufacturer") ||
+    text.includes("manufacturerdetails") ||
+    text.includes("mfgdetails")
+  );
+}
+
+// ============================================
 // RECONSTRUCT PDF LINES
 // ============================================
 
-function reconstructLines(items) {
-  const pages = [...new Set(items.map(item => item.page))];
-  const output = [];
-
-  pages.forEach(pageNo => {
-    const pageItems = items
-      .filter(item => item.page === pageNo)
-      .sort((a, b) => {
-        if (Math.abs(a.y - b.y) > 3) {
-          return b.y - a.y;
-        }
-
-        return a.x - b.x;
-      });
-
-    const groups = [];
-
-    pageItems.forEach(item => {
-      let group = groups.find(
-        g => Math.abs(g.y - item.y) <= 3
-      );
-
-      if (!group) {
-        group = {
-          y: item.y,
-          items: []
-        };
-
-        groups.push(group);
-      }
-
-      group.items.push(item);
-    });
-
-    groups.sort((a, b) => b.y - a.y);
-
-    groups.forEach(group => {
-      const line = group.items
-        .sort((a, b) => a.x - b.x)
-        .map(item => item.text)
-        .join(" ")
-        .replace(/\s+/g, " ")
-        .trim();
-
-      if (line) output.push(line);
-    });
-  });
-
-  return output;
-}
-
-// ============================================
-// EXTRACT PRODUCT AND MANUFACTURER COLUMNS
-// ============================================
-
-function extractRowsWithManufacturerColumn(items) {
-  const results = [];
-
-  const pages = [...new Set(items.map(item => item.page))];
-
-  pages.forEach(pageNo => {
-    const pageItems = items.filter(
-      item => item.page === pageNo
-    );
-
-    // Find invoice table headings.
-    const descriptionHeader = pageItems.find(item =>
-      /^DESCRIPTION$/i.test(item.text.trim())
-    );
-
-    const manufacturerHeader = pageItems.find(item =>
-      /^MANUFACTURER$/i.test(item.text.trim())
-    );
-
-    const countryHeader = pageItems.find(item =>
-      /^COUNTRY$/i.test(item.text.trim())
-    );
-
-    if (
-      !descriptionHeader ||
-      !manufacturerHeader ||
-      !countryHeader
-    ) {
-      return;
-    }
-
-    const headerY = manufacturerHeader.y;
-
-    // Find boundaries between the description,
-    // manufacturer and country columns.
-    const descriptionCenter =
-      descriptionHeader.x + (descriptionHeader.width || 0) / 2;
-
-    const manufacturerCenter = manufacturerHeader.x +
-      (manufacturerHeader.width || 60) / 2;
-
-    const countryCenter =
-      countryHeader.x + (countryHeader.width || 30) / 2;
-
-    const descriptionRight =
-      (descriptionCenter + manufacturerCenter) / 2;
-
-    const manufacturerLeft = descriptionRight;
-
-    const manufacturerRight =
-      (manufacturerCenter + countryCenter) / 2;
-
-    const descriptionLeft = Math.max(
-      0,
-      descriptionHeader.x - 20
-    );
-
-    // Find serial number anchors in the invoice table.
-    const anchors = pageItems
-      .filter(item =>
-        item.x < 45 &&
-        /^\d{1,2}$/.test(item.text.trim()) &&
-        item.y < headerY - 10
-      )
-      .sort((a, b) => b.y - a.y);
-
-    // Remove duplicate serial anchors on the same row.
-    const uniqueAnchors = [];
-
-    anchors.forEach(anchor => {
-      const exists = uniqueAnchors.some(existing =>
-        Math.abs(existing.y - anchor.y) < 3
-      );
-
-      if (!exists) uniqueAnchors.push(anchor);
-    });
-
-    uniqueAnchors.forEach((anchor, index) => {
-      const nextAnchor = uniqueAnchors[index + 1];
-
-      // PDF coordinates increase upwards.
-      // The midpoint separates each product row.
-      const lowerBoundary = nextAnchor
-        ? (anchor.y + nextAnchor.y) / 2
-        : anchor.y - 18;
-
-      const rowItems = pageItems.filter(item =>
-        item.y <= anchor.y + 3 &&
-        item.y >= lowerBoundary
-      );
-
-      // Extract product description.
-      const descriptionItems = rowItems.filter(item =>
-        item.x >= descriptionLeft &&
-        item.x < descriptionRight
-      );
-
-      // Extract manufacturer name and address.
-      const manufacturerItems = rowItems.filter(item =>
-        item.x >= manufacturerLeft &&
-        item.x < manufacturerRight
-      );
-
-      const description = cleanDescription(
-        combinePdfColumn(descriptionItems)
-      );
-
-      const manufacturerDetails = cleanManufacturerText(
-        combinePdfColumn(manufacturerItems)
-      );
-
-      if (!description) return;
-
-      // Avoid accidentally treating headings or country values
-      // as manufacturer details.
-      results.push({
-        description,
-        manufacturerDetails
-      });
-    });
-  });
-
-  return results;
-}
-
-// ============================================
-// COMBINE TEXT FROM A PDF COLUMN
-// ============================================
-
-function combinePdfColumn(items) {
+function groupPdfLines(items) {
   const groups = [];
 
   items
+    .slice()
     .sort((a, b) => {
       if (Math.abs(a.y - b.y) > 3) {
         return b.y - a.y;
@@ -394,11 +256,305 @@ function combinePdfColumn(items) {
 
   return groups
     .sort((a, b) => b.y - a.y)
-    .map(group =>
-      group.items
+    .map(group => ({
+      y: group.y,
+      items: group.items.sort((a, b) => a.x - b.x),
+      text: group.items
         .sort((a, b) => a.x - b.x)
         .map(item => item.text)
         .join(" ")
+        .replace(/\s+/g, " ")
+        .trim()
+    }));
+}
+
+function reconstructLines(items) {
+  const pages = [...new Set(items.map(item => item.page))];
+  const output = [];
+
+  pages.forEach(pageNo => {
+    const pageItems = items.filter(
+      item => item.page === pageNo
+    );
+
+    groupPdfLines(pageItems).forEach(group => {
+      if (group.text) output.push(group.text);
+    });
+  });
+
+  return output;
+}
+
+// ============================================
+// FIND TABLE HEADINGS
+// ============================================
+
+function findTableHeadings(pageItems) {
+  const lines = groupPdfLines(pageItems);
+
+  let descriptionLine = null;
+  let manufacturerLine = null;
+  let countryLine = null;
+
+  for (const line of lines) {
+    if (!descriptionLine && isDescriptionHeading(line.text)) {
+      descriptionLine = line;
+    }
+
+    if (!manufacturerLine && isManufacturerHeading(line.text)) {
+      manufacturerLine = line;
+    }
+
+    if (!countryLine && isCountryHeading(line.text)) {
+      countryLine = line;
+    }
+  }
+
+  // Sometimes MANUFACTURER NAME and AND ADDRESS
+  // are printed on separate PDF lines.
+  if (manufacturerLine) {
+    const nearby = lines.filter(line =>
+      Math.abs(line.y - manufacturerLine.y) <= 35 &&
+      (
+        normalizeHeading(line.text).includes("manufacturer") ||
+        normalizeHeading(line.text).includes("andaddress") ||
+        normalizeHeading(line.text).includes("address")
+      )
+    );
+
+    if (nearby.length) {
+      manufacturerLine = {
+        y: Math.max(...nearby.map(line => line.y)),
+        items: nearby.flatMap(line => line.items),
+        text: nearby.map(line => line.text).join(" ")
+      };
+    }
+  }
+
+  return {
+    lines,
+    descriptionLine,
+    manufacturerLine,
+    countryLine
+  };
+}
+
+// ============================================
+// FIND COLUMN START POSITIONS
+// ============================================
+
+function findColumnPositions(headings, pageItems) {
+  const {
+    descriptionLine,
+    manufacturerLine,
+    countryLine
+  } = headings;
+
+  if (!descriptionLine || !manufacturerLine) {
+    return null;
+  }
+
+  const descriptionX = Math.min(
+    ...descriptionLine.items.map(item => item.x)
+  );
+
+  const manufacturerWords = manufacturerLine.items.filter(item => {
+    const text = normalizeHeading(item.text);
+
+    return (
+      text.includes("manufacturer") ||
+      text === "name" ||
+      text.includes("address") ||
+      text === "and"
+    );
+  });
+
+  const manufacturerX = manufacturerWords.length
+    ? Math.min(...manufacturerWords.map(item => item.x))
+    : Math.min(...manufacturerLine.items.map(item => item.x));
+
+  let countryX = Infinity;
+
+  if (countryLine) {
+    countryX = Math.min(
+      ...countryLine.items.map(item => item.x)
+    );
+  }
+
+  // If country heading is missing, use the page's
+  // rightmost text boundary.
+  if (!Number.isFinite(countryX) || countryX <= manufacturerX) {
+    countryX = Math.max(
+      ...pageItems.map(item => item.x + (item.width || 0))
+    ) + 5;
+  }
+
+  if (
+    descriptionX >= manufacturerX ||
+    manufacturerX >= countryX
+  ) {
+    return null;
+  }
+
+  return {
+    descriptionX,
+    manufacturerX,
+    countryX,
+    headerY: Math.max(
+      descriptionLine.y,
+      manufacturerLine.y,
+      countryLine ? countryLine.y : 0
+    )
+  };
+}
+
+// ============================================
+// FIND PRODUCT ROW ANCHORS
+// ============================================
+
+function findProductAnchors(pageItems, positions) {
+  const { headerY } = positions;
+
+  // First preference: HS code values.
+  let anchors = pageItems.filter(item =>
+    item.y < headerY - 5 &&
+    /^\d{8,10}$/.test(item.text.replace(/\s/g, "")) &&
+    item.x >= positions.manufacturerX - 5
+  );
+
+  // Second preference: serial numbers in the first column.
+  if (!anchors.length) {
+    anchors = pageItems.filter(item =>
+      item.y < headerY - 5 &&
+      item.x < positions.descriptionX &&
+      /^\d{1,3}$/.test(item.text.trim())
+    );
+  }
+
+  anchors.sort((a, b) => b.y - a.y);
+
+  const unique = [];
+
+  anchors.forEach(anchor => {
+    const exists = unique.some(existing =>
+      Math.abs(existing.y - anchor.y) <= 3
+    );
+
+    if (!exists) unique.push(anchor);
+  });
+
+  return unique;
+}
+
+// ============================================
+// EXTRACT PRODUCT AND MANUFACTURER COLUMNS
+// ============================================
+
+function extractRowsWithManufacturerColumn(items) {
+  const results = [];
+
+  const pages = [...new Set(items.map(item => item.page))];
+
+  pages.forEach(pageNo => {
+    const pageItems = items.filter(
+      item => item.page === pageNo
+    );
+
+    const headings = findTableHeadings(pageItems);
+
+    if (
+      !headings.descriptionLine ||
+      !headings.manufacturerLine
+    ) {
+      return;
+    }
+
+    const positions = findColumnPositions(
+      headings,
+      pageItems
+    );
+
+    if (!positions) return;
+
+    const anchors = findProductAnchors(
+      pageItems,
+      positions
+    );
+
+    if (!anchors.length) return;
+
+    anchors.forEach((anchor, index) => {
+      const previous = anchors[index - 1];
+      const next = anchors[index + 1];
+
+      // Rows are separated by the midpoint between
+      // adjacent product anchors.
+      const upperBoundary = previous
+        ? (previous.y + anchor.y) / 2
+        : positions.headerY - 3;
+
+      const lowerBoundary = next
+        ? (anchor.y + next.y) / 2
+        : anchor.y - (
+            previous
+              ? Math.abs(previous.y - anchor.y) / 2
+              : 35
+          );
+
+      const rowItems = pageItems.filter(item =>
+        item.y <= upperBoundary &&
+        item.y >= lowerBoundary
+      );
+
+      const descriptionItems = rowItems.filter(item =>
+        item.x >= positions.descriptionX - 2 &&
+        item.x < positions.manufacturerX - 2
+      );
+
+      const manufacturerItems = rowItems.filter(item =>
+        item.x >= positions.manufacturerX - 2 &&
+        item.x < positions.countryX - 2
+      );
+
+      const description = cleanDescription(
+        combinePdfColumn(descriptionItems)
+      );
+
+      const manufacturerDetails = cleanManufacturerText(
+        combinePdfColumn(manufacturerItems)
+      );
+
+      if (!description) return;
+
+      // Reject values that look like column headings.
+      if (
+        isDescriptionHeading(description) ||
+        isManufacturerHeading(description)
+      ) {
+        return;
+      }
+
+      results.push({
+        description,
+        manufacturerDetails
+      });
+    });
+  });
+
+  return results;
+}
+
+// ============================================
+// COMBINE TEXT FROM A PDF COLUMN
+// ============================================
+
+function combinePdfColumn(items) {
+  const lines = groupPdfLines(items);
+
+  return lines
+    .map(line => line.items
+      .map(item => item.text)
+      .join(" ")
     )
     .join(" ")
     .replace(/\s+/g, " ")
@@ -411,16 +567,71 @@ function combinePdfColumn(items) {
 
 function cleanManufacturerText(value) {
   return String(value || "")
+    .replace(/MANUFACTURER\s*/gi, "")
+    .replace(/AND\s+ADDRESS\s*/gi, "")
+    .replace(/MANUFACTURER\s+NAME/gi, "")
     .replace(/\s+/g, " ")
     .replace(/^[\s,:;-]+|[\s,:;-]+$/g, "")
-    .replace(/^MANUFACTURER\s*/i, "")
-    .replace(/^AND\s+ADDRESS\s*/i, "")
     .trim();
 }
 
 // ============================================
-// EXTRACT PRODUCTS FROM RECONSTRUCTED TEXT
-// FALLBACK FOR OTHER INVOICE FORMATS
+// FALLBACK: EXTRACT MANUFACTURER SECTION
+// ============================================
+
+function extractManufacturerSection(lines) {
+  const collected = [];
+
+  let started = false;
+
+  const stopPatterns = [
+    /description\s+of\s+(goods|items)/i,
+    /consignee/i,
+    /shipper/i,
+    /buyer/i,
+    /invoice\s*(no|number|date)/i,
+    /total\s+(amount|quantity)/i,
+    /terms\s+and\s+conditions/i,
+    /declaration/i
+  ];
+
+  for (const rawLine of lines) {
+    const line = String(rawLine || "").trim();
+
+    if (!line) continue;
+
+    if (
+      /manufacturer\s*(name)?\s*(and|&)?\s*address/i.test(line) ||
+      /manufacturer\s+details/i.test(line)
+    ) {
+      started = true;
+
+      const inline = line.replace(
+        /.*manufacturer\s*(name)?\s*(and|&)?\s*address\s*[:\-]?\s*/i,
+        ""
+      ).trim();
+
+      if (inline) collected.push(inline);
+
+      continue;
+    }
+
+    if (!started) continue;
+
+    if (stopPatterns.some(pattern => pattern.test(line))) {
+      break;
+    }
+
+    if (collected.length >= 8) break;
+
+    collected.push(line);
+  }
+
+  return cleanManufacturerText(collected.join(", "));
+}
+
+// ============================================
+// FALLBACK: EXTRACT PRODUCTS FROM TEXT
 // ============================================
 
 function extractRowsByText(lines) {
@@ -473,12 +684,6 @@ function extractRowsByText(lines) {
 
     if (!description) continue;
 
-    const tail = line.substring(
-      hsMatch.index + hsMatch[0].length
-    );
-
-    const numbers = tail.match(/\d+(?:\.\d+)?/g) || [];
-
     const nextLine = lines[i + 1] || "";
 
     if (
@@ -486,6 +691,7 @@ function extractRowsByText(lines) {
       !/\b\d{8,10}\b/.test(nextLine) &&
       !/^\s*\d+\s+\d+\s+/i.test(nextLine) &&
       !/TOTAL|SUBTOTAL|INVOICE TOTAL/i.test(nextLine) &&
+      !/MANUFACTURER/i.test(nextLine) &&
       nextLine.length < 150
     ) {
       description += " " + nextLine;
@@ -493,9 +699,7 @@ function extractRowsByText(lines) {
 
     results.push({
       description: cleanDescription(description),
-      manufacturerDetails: "",
-      qty: numbers[0] || "",
-      unit: startMatch[1].toUpperCase()
+      manufacturerDetails: ""
     });
   }
 
@@ -503,7 +707,7 @@ function extractRowsByText(lines) {
 }
 
 // ============================================
-// POSITION BASED EXTRACTION FALLBACK
+// FALLBACK: POSITION BASED PRODUCT EXTRACTION
 // ============================================
 
 function extractRowsByPosition(items) {
@@ -521,7 +725,7 @@ function extractRowsByPosition(items) {
 
     const unitItem = sameLine.find(item =>
       /^(PCS|PC|NOS|KG|SET|BOX|UNIT|PAIR|PR|DOZ)$/i.test(
-        item.text
+        item.text.trim()
       )
     );
 
@@ -558,6 +762,7 @@ function cleanDescription(value) {
   return String(value || "")
     .replace(/\s+/g, " ")
     .replace(/^DESCRIPTION\s+OF\s+GOODS\s*/i, "")
+    .replace(/^DESCRIPTION\s+OF\s+ITEMS\s*/i, "")
     .replace(/^ITEM\s+DESCRIPTION\s*/i, "")
     .trim();
 }
@@ -592,10 +797,11 @@ function removeDuplicateItems(items) {
     if (!key) return;
 
     if (!seen.has(key)) {
-      seen.set(key, item);
+      seen.set(key, {
+        ...item
+      });
+
     } else {
-      // If a duplicate has manufacturer details
-      // and the first one does not, keep those details.
       const existing = seen.get(key);
 
       if (
@@ -616,12 +822,8 @@ function removeDuplicateItems(items) {
 // ============================================
 
 function isHomemadeProduct(description) {
-  const text = String(description || "").toLowerCase();
-
-  return (
-    /\bhomemade\b/i.test(text) ||
-    /\bhome\s+made\b/i.test(text) ||
-    /\bhome-made\b/i.test(text)
+  return /\bhome[\s-]*made\b/i.test(
+    String(description || "")
   );
 }
 
@@ -659,9 +861,7 @@ function findReferenceRecord(description) {
   let bestScore = 0;
 
   referenceRecords.forEach(record => {
-    const source = normalizeProductText(
-      record.description
-    );
+    const source = normalizeProductText(record.description);
 
     if (!source) return;
 
@@ -886,34 +1086,26 @@ function generateDescriptions(invoiceItems) {
 
     // PRIORITY 1: Homemade product.
     if (isHomemadeProduct(item.description)) {
-
       manufacturerDetails = SELF_MADE_DETAILS;
-
     }
 
-    // PRIORITY 2: Manufacturer details from this invoice row.
+    // PRIORITY 2: Manufacturer details from invoice.
     else if (
       item.manufacturerDetails &&
       item.manufacturerDetails.trim()
     ) {
-
       manufacturerDetails =
         item.manufacturerDetails.trim();
-
     }
 
     // PRIORITY 3: Matching reference Excel manufacturer details.
     else if (match && match.address) {
-
       manufacturerDetails = match.address;
-
     }
 
     // PRIORITY 4: Default fallback address.
     else {
-
       manufacturerDetails = DEFAULT_MANUFACTURE_DETAILS;
-
     }
 
     return {
