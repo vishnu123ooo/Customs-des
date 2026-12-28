@@ -1,0 +1,2 @@
+/* Clean, responsive styles for Customs Description Generator */
+*{box-sizing:border-box} body{font-family:Arial,Helvetica,sans-serif} button{transition:filter .15s ease} button:hover{filter:brightness(.94)} textarea:focus,input:focus{outline:2px solid #8cc7e8;outline-offset:1px} .delete-btn{background:#b42318!important;padding:7px 10px!important}
