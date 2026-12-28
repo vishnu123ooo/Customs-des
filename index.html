@@ -31,9 +31,13 @@
     .download-row { display:flex; justify-content:flex-end; margin-top:16px; }
     .hint { color:#64748b; margin:12px 0 0; font-size:14px; }
     footer { text-align:center; color:#64748b; padding:12px 16px 28px; font-size:13px; }
-    /* Required by app.js for storing extracted invoice rows; kept hidden from users. */
     #invoiceTable { display:none !important; }
-    @media(max-width:640px) { .container{width:calc(100% - 20px);margin:14px auto}.card{padding:16px}.header h1{font-size:21px}h2{font-size:19px} }
+    @media(max-width:640px) {
+      .container{width:calc(100% - 20px);margin:14px auto}
+      .card{padding:16px}
+      .header h1{font-size:21px}
+      h2{font-size:19px}
+    }
   </style>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
@@ -53,7 +57,6 @@
       <p class="hint">The invoice is processed automatically. Extracted invoice details are not displayed separately.</p>
     </section>
 
-    <!-- Hidden storage table. app.js writes extracted invoice rows into its tbody. -->
     <table id="invoiceTable" aria-hidden="true">
       <thead><tr>
         <th>Description</th><th>Quantity</th><th>Unit</th><th>HS Code</th><th>Country</th><th>Action</th>
